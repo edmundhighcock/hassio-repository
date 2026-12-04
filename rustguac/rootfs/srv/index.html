@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remote Desktop</title>
+<style>
+ body{font-family:system-ui,sans-serif;margin:0;padding:2rem;background:#111827;color:#e5e7eb}
+ h1{font-weight:500} .row{display:flex;gap:1rem;flex-wrap:wrap;margin:1.5rem 0}
+ a.btn{display:block;min-width:16rem;padding:1.2rem 1.5rem;border-radius:.6rem;background:#1f2937;color:#f9fafb;text-decoration:none;border:1px solid #374151}
+ a.btn:hover{background:#374151} small{display:block;color:#9ca3af;margin-top:.3rem}
+ a.minor{color:#9ca3af}
+</style></head><body>
+<h1>Remote Desktop</h1>
+<div class="row">
+ <a class="btn" id="rdp" href="launch/rdp">RDP<small id="rdp-t">&hellip;</small></a>
+ <a class="btn" id="vnc" href="launch/vnc">VNC<small id="vnc-t">&hellip;</small></a>
+</div>
+<p><a class="minor" href="sessions.html">Active sessions</a> &middot; <a class="minor" href="index.html">rustguac console</a></p>
+<script>
+(function(){
+ function sized(id,base){var a=document.getElementById(id);
+  a.href=base+'?w='+Math.max(800,window.innerWidth)+'&h='+Math.max(600,window.innerHeight-20);}
+ sized('rdp','launch/rdp');sized('vnc','launch/vnc');
+ fetch('launch/info').then(function(r){return r.json()}).then(function(i){
+  ['rdp','vnc'].forEach(function(k){
+   document.getElementById(k+'-t').textContent=i[k].host+':'+i[k].port+(i[k].credentials?'':' (no password set: you will be asked)');
+  });
+ }).catch(function(){});
+})();
+</script></body></html>

@@ -1,0 +1,46 @@
+name: "rustguac"
+description: "Browser remote desktop (RDP, VNC) to LAN machines through the Home Assistant sidebar, via rustguac and guacd"
+version: "0.1.0"
+slug: "rustguac"
+init: false
+startup: application
+boot: auto
+arch:
+  - aarch64
+  - amd64
+# Reachable ONLY through Ingress, which is behind Home Assistant's own login.
+# There is deliberately no `ports:` mapping: a host port would bypass it.
+# Inside the container nginx (port 8099) accepts only 172.30.32.2, the
+# Supervisor's ingress gateway; rustguac and guacd listen on 127.0.0.1.
+ingress: true
+ingress_port: 8099
+panel_title: "Remote Desktop"
+panel_icon: "mdi:remote-desktop"
+panel_admin: true
+watchdog: "tcp://[HOST]:8099"
+# Every option has a default or is optional, so adding options later never
+# blocks start. Credentials are optional and left empty: type them into the
+# add-on form. They are used server-side only and never logged.
+options:
+  rdp_host: "192.168.0.106"
+  rdp_port: 3389
+  rdp_username: ""
+  vnc_host: "192.168.0.187"
+  vnc_port: 5900
+schema:
+  rdp_host: "str?"
+  rdp_port: "port?"
+  rdp_username: "str?"
+  rdp_password: "password?"
+  vnc_host: "str?"
+  vnc_port: "port?"
+  vnc_password: "password?"
+# /data holds the sqlite database and the generated ingress API key. Session
+# recordings are not kept. Nothing there is worth restoring from a backup:
+# the key and database are recreated on first start.
+backup: cold
+backup_exclude:
+  - "**"
+hassio_api: false
+homeassistant_api: false
+auth_api: false

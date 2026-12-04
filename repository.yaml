@@ -38,3 +38,7 @@ addons:
     name: "Netconsole Receiver"
     description: "Receives Linux netconsole kernel logs over UDP, keeps rotated logs, publishes status and alerts via MQTT discovery"
     url: https://github.com/edmundhighcock/hassio-repository/tree/main/netconsole_receiver
+  rustguac:
+    name: "rustguac"
+    description: "Browser remote desktop (RDP, VNC) to LAN machines through the HA sidebar, via rustguac and guacd"
+    url: https://github.com/edmundhighcock/hassio-repository/tree/main/rustguac

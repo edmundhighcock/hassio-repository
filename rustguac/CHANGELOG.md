@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0
+
+- First release. Runs rustguac v1.15.3 (sol1/rustguac, prebuilt release
+  binaries, sha256-pinned) with the guacd 1.6.1 that ships in the same release
+  tarball, on debian:trixie-slim. aarch64 and amd64. Nothing is compiled on the
+  host.
+- Ingress only; nginx admits only 172.30.32.2. rustguac's root-absolute URLs are
+  rewritten at the proxy to the ingress prefix, websocket included.
+- Authentication: Home Assistant's own login. A generated admin API key in
+  /data is injected by nginx; there is no separate rustguac login.
+- Options for one RDP and one VNC target. Credentials are options only. A
+  launcher page opens each in one click.
+- At most two concurrent sessions (memory guard for the Pi).
