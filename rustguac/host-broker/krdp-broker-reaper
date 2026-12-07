@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# krdp-broker-reaper <port>: stops the temporary krdpserver unit for <port> if
+# nobody connected within CONNECT_WINDOW, or if the last client left more than
+# IDLE_GRACE seconds ago. Started by krdp-broker; exits when the unit is gone.
+set -uo pipefail
+
+PORT="${1:-}"
+case "$PORT" in ''|*[!0-9]*) echo "usage: krdp-broker-reaper <port>" >&2; exit 2;; esac
+
+CONNECT_WINDOW="${KRDP_BROKER_CONNECT_WINDOW:-120}"
+IDLE_GRACE="${KRDP_BROKER_IDLE_GRACE:-60}"
+STATE_DIR="${KRDP_BROKER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/krdp-broker}"
+LOG="$STATE_DIR/broker.log"
+UNIT="krdp-broker-$PORT.service"
+INFO="$STATE_DIR/instance-$PORT"
+
+user=$(sed -n 's/^username=//p' "$INFO" 2>/dev/null)
+client=$(sed -n 's/^client=//p' "$INFO" 2>/dev/null)
+
+log() {
+  printf '%s %s %s %s %s\n' "$(date --iso-8601=seconds)" "$1" "${client:--}" "$PORT" "${user:--}" >> "$LOG"
+}
+
+start=$SECONDS
+ever=0
+last_seen=$SECONDS
+while :; do
+  sleep 15
+  if ! systemctl --user is-active --quiet "$UNIT"; then
+    rm -f "$INFO"
+    exit 0
+  fi
+  n=$(ss -Htn state established "( sport = :$PORT )" 2>/dev/null | wc -l)
+  now=$SECONDS
+  if [ "$n" -gt 0 ]; then
+    ever=1; last_seen=$now
+    continue
+  fi
+  if [ "$ever" -eq 0 ] && [ $((now - start)) -gt "$CONNECT_WINDOW" ]; then
+    systemctl --user stop "$UNIT" >/dev/null 2>&1
+    log reaped; rm -f "$INFO"; exit 0
+  fi
+  if [ "$ever" -eq 1 ] && [ $((now - last_seen)) -gt "$IDLE_GRACE" ]; then
+    systemctl --user stop "$UNIT" >/dev/null 2>&1
+    log reaped; rm -f "$INFO"; exit 0
+  fi
+done

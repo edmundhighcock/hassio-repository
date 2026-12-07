@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# krdp-broker: SSH forced command. Starts a temporary KRdp server (krdpserver)
+# with a random one-time username/password and prints the credentials as one
+# JSON line on stdout. Diagnostics go to stderr. See README.md.
+#   SSH_ORIGINAL_COMMAND: empty | issue  -> issue a session
+#                         status         -> list live instances (no passwords)
+set -uo pipefail
+
+# ---- configuration -------------------------------------------------------
+PORT_MIN=3390
+PORT_MAX=3399
+MAX_INSTANCES=3
+CONNECT_WINDOW=120
+IDLE_GRACE=60
+MAX_LIFETIME=43200
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/krdp-broker"
+NOTIFY=1
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/krdp-broker.conf"
+if [ -f "$CONF" ] && [ -O "$CONF" ]; then
+  perms=$(stat -c %a "$CONF" 2>/dev/null || echo 777)
+  if [ $(( 0${perms} & 022 )) -eq 0 ]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+  else
+    echo "krdp-broker: ignoring $CONF (group/world-writable)" >&2
+  fi
+fi
+for k in PORT_MIN PORT_MAX MAX_INSTANCES CONNECT_WINDOW IDLE_GRACE MAX_LIFETIME STATE_DIR NOTIFY; do
+  ev="KRDP_BROKER_$k"
+  if [ -n "${!ev:-}" ]; then printf -v "$k" '%s' "${!ev}"; fi
+done
+
+for k in PORT_MIN PORT_MAX MAX_INSTANCES CONNECT_WINDOW IDLE_GRACE MAX_LIFETIME; do
+  case "${!k}" in ''|*[!0-9]*) echo "{\"error\":\"bad config value $k\"}"; exit 1;; esac
+done
+
+UID_N=$(id -u)
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID_N}"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+SELF_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
+LOG="$STATE_DIR/broker.log"
+CLIENT_IP="${SSH_CLIENT%% *}"; CLIENT_IP="${CLIENT_IP:--}"
+
+log() { # event port user
+  printf '%s %s %s %s %s\n' "$(date --iso-8601=seconds)" "$1" "$CLIENT_IP" "${2:--}" "${3:--}" >> "$LOG"
+}
+
+live_ports() {
+  systemctl --user list-units 'krdp-broker-[0-9]*.service' --plain --no-legend --state=active,activating 2>/dev/null \
+    | sed -n 's/^krdp-broker-\([0-9]\+\)\.service.*/\1/p'
+}
+
+cmd="${SSH_ORIGINAL_COMMAND:-issue}"
+case "$cmd" in
+  issue|"") ;;
+  status)
+    out=""
+    for p in $(live_ports); do
+      info="$STATE_DIR/instance-$p"
+      u=""; s=""
+      if [ -f "$info" ]; then u=$(sed -n 's/^username=//p' "$info"); s=$(sed -n 's/^started=//p' "$info"); fi
+      out="${out:+$out,}{\"port\":$p,\"username\":\"$u\",\"started\":\"$s\"}"
+    done
+    echo "{\"instances\":[$out]}"
+    exit 0 ;;
+  *)
+    echo '{"error":"unknown command"}'
+    exit 2 ;;
+esac
+
+fail() { # message
+  echo "krdp-broker: $1" >&2
+  log error "${2:--}" "${3:--}"
+  printf '{"error":"%s"}\n' "$1"
+  exit 1
+}
+
+# ---- issue ----------------------------------------------------------------
+WSOCK=""
+for s in "$XDG_RUNTIME_DIR"/wayland-*; do
+  case "$s" in *.lock) continue;; esac
+  [ -S "$s" ] && { WSOCK=$(basename "$s"); break; }
+done
+if [ -z "$WSOCK" ] || ! pgrep -u "$UID_N" -x plasmashell >/dev/null 2>&1; then
+  fail "no desktop session"
+fi
+
+n=$(live_ports | wc -l)
+if [ "$n" -ge "$MAX_INSTANCES" ]; then
+  log refused
+  echo '{"error":"too many instances"}'
+  exit 1
+fi
+
+PORT=""
+for ((p=PORT_MIN; p<=PORT_MAX; p++)); do
+  [ -n "$(ss -Htln "( sport = :$p )" 2>/dev/null)" ] && continue
+  systemctl --user is-active --quiet "krdp-broker-$p.service" && continue
+  PORT=$p; break
+done
+[ -z "$PORT" ] && fail "no free port"
+
+USERNAME="rdp-$(openssl rand -hex 3)"
+PASSWORD=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
+[ "${#PASSWORD}" -eq 24 ] || fail "password generation failed" "$PORT" "$USERNAME"
+
+UNIT="krdp-broker-$PORT"
+if ! systemd-run --user --collect --quiet --unit="$UNIT" \
+     --property=RuntimeMaxSec="$MAX_LIFETIME" \
+     --setenv=WAYLAND_DISPLAY="$WSOCK" \
+     --setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+     --setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+     /usr/bin/krdpserver --port "$PORT" -u "$USERNAME" -p "$PASSWORD" >/dev/null 2>&1; then
+  fail "could not start krdpserver" "$PORT" "$USERNAME"
+fi
+
+up=0
+for _ in $(seq 1 50); do
+  if [ -n "$(ss -Htln "( sport = :$PORT )" 2>/dev/null)" ]; then up=1; break; fi
+  systemctl --user is-active --quiet "$UNIT.service" || break
+  sleep 0.2
+done
+if [ "$up" -ne 1 ]; then
+  systemctl --user stop "$UNIT.service" >/dev/null 2>&1
+  fail "krdpserver did not start listening" "$PORT" "$USERNAME"
+fi
+
+STARTED=$(date --iso-8601=seconds)
+{ echo "username=$USERNAME"; echo "started=$STARTED"; echo "client=$CLIENT_IP"; } > "$STATE_DIR/instance-$PORT"
+chmod 600 "$STATE_DIR/instance-$PORT"
+
+systemd-run --user --collect --quiet --unit="krdp-broker-reaper-$PORT" \
+  --property=RuntimeMaxSec="$((MAX_LIFETIME + 60))" \
+  --setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  --setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+  --setenv=KRDP_BROKER_CONNECT_WINDOW="$CONNECT_WINDOW" \
+  --setenv=KRDP_BROKER_IDLE_GRACE="$IDLE_GRACE" \
+  --setenv=KRDP_BROKER_STATE_DIR="$STATE_DIR" \
+  "$SELF_DIR/krdp-broker-reaper" "$PORT" >/dev/null 2>&1 \
+  || echo "krdp-broker: warning: reaper did not start" >&2
+
+HOST=""
+if [ -n "${SSH_CONNECTION:-}" ]; then
+  set -- $SSH_CONNECTION; HOST="${3:-}"
+fi
+if [ -z "$HOST" ]; then
+  HOST=$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]\+\).*/\1/p' | head -n1)
+fi
+EXPIRES=$(date -d "+${MAX_LIFETIME} seconds" --iso-8601=seconds)
+
+log issued "$PORT" "$USERNAME"
+if [ "$NOTIFY" = "1" ] && command -v notify-send >/dev/null 2>&1; then
+  notify-send "Remote desktop" "One-time session issued to $CLIENT_IP on port $PORT" >/dev/null 2>&1 || true
+fi
+
+printf '{"host":"%s","port":%s,"username":"%s","password":"%s","connect_within_seconds":%s,"expires":"%s"}\n' \
+  "$HOST" "$PORT" "$USERNAME" "$PASSWORD" "$CONNECT_WINDOW" "$EXPIRES"
+exit 0
