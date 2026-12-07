@@ -154,6 +154,9 @@ def session_body(kind, q, creds=None):
     if kind == "rdp":
         # KRdp and most home RDP servers present a self-signed certificate.
         b["ignore_cert"] = True
+        # KRdp refuses clients without the graphics pipeline, and sends H.264 only.
+        b["enable_gfx"] = True
+        b["enable_h264"] = True
     for name in ("width", "height"):
         v = dim(q, name[0])
         if v:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- RDP sessions enable the graphics pipeline and H.264 (`enable_gfx`,
+  `enable_h264`). KRdp refuses clients without GFX ("Client does not support
+  graphics pipeline which is required").
+
 ## 0.2.0
 
 - RDP uses one-time credentials from an SSH broker on the RDP host
