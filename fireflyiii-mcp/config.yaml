@@ -1,6 +1,6 @@
 name: "FireflyIII MCP Server"
 description: "Model Context Protocol server for FireflyIII personal finance automation"
-version: "0.1.14-pTagsAdd-dev"
+version: "0.1.15-pCategory-dev"
 slug: "fireflyiii-mcp"
 init: false
 arch:
