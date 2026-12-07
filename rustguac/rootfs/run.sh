@@ -27,15 +27,36 @@ host_ok "$VNC_HOST" || { echo "[rustguac] invalid vnc_host, using default"; VNC_
 port_ok "$RDP_PORT" || RDP_PORT=3389
 port_ok "$VNC_PORT" || VNC_PORT=5900
 
+# One-time RDP credentials from an SSH broker on the RDP host. Every option is
+# optional; defaults here too, because Supervisor does not back-fill options
+# that a user saved before they existed.
+DEFAULT_BROKER_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIAbKDbBp3rhGW/SYq1XgxK+Jjp+f5sHZw8yk5P1rWvf"
+optb() { jq -r --arg k "$1" --argjson d "$2" 'if (.[$k] | type) == "boolean" then .[$k] else $d end' "$OPTIONS" 2>/dev/null || echo "$2"; }
+BROKER_ENABLED=$(optb rdp_broker_enabled true)
+BROKER_USER=$(opt rdp_broker_user edmundhighcock)
+BROKER_HOST=$(opt rdp_broker_host "$RDP_HOST")
+BROKER_HOSTKEY=$(opt rdp_broker_host_key "$DEFAULT_BROKER_KEY")
+[ "$BROKER_ENABLED" = true ] || BROKER_ENABLED=false
+if [ "$BROKER_ENABLED" = true ]; then
+    [[ "$BROKER_USER" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "[rustguac] invalid rdp_broker_user, using default"; BROKER_USER=edmundhighcock; }
+    host_ok "$BROKER_HOST" || { echo "[rustguac] invalid rdp_broker_host, using rdp_host"; BROKER_HOST=$RDP_HOST; }
+fi
+
 # Allow-list: the configured host as /32 when it is an IPv4 literal, else the
 # private ranges (a hostname cannot be pinned without resolving it).
+# Prints a JSON list body: "127.0.0.0/8", "<host>/32"... for IPv4 literals.
 nets() {
-    if [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "\"127.0.0.0/8\", \"$1/32\""
-    else
-        echo '"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"'
-    fi
+    local h out='"127.0.0.0/8"'
+    for h in "$@"; do
+        if [[ "$h" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            out="$out, \"$h/32\""
+        else
+            echo '"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"'; return
+        fi
+    done
+    echo "$out"
 }
+if [ "$BROKER_ENABLED" = true ]; then RDP_NETS=$(nets "$RDP_HOST" "$BROKER_HOST"); else RDP_NETS=$(nets "$RDP_HOST"); fi
 
 # --- rustguac config (hosts and limits only; no credentials) -----------------
 cat > "$RUN/config.toml" <<TOML
@@ -50,7 +71,7 @@ session_max_duration_secs = 28800
 max_sessions = 2
 max_sessions_per_user = 2
 trusted_proxies = ["127.0.0.0/8"]
-rdp_allowed_networks = [$(nets "$RDP_HOST")]
+rdp_allowed_networks = [$RDP_NETS]
 vnc_allowed_networks = [$(nets "$VNC_HOST")]
 ssh_allowed_networks = ["127.0.0.0/8"]
 web_allowed_networks = ["127.0.0.0/8"]
@@ -80,6 +101,39 @@ if [ ! -s "$KEYFILE" ]; then
 fi
 KEY=$(cat "$KEYFILE")
 
+# --- SSH key for the broker: generated once in /data, owned by the unprivileged
+# user (the launcher runs ssh as it). Only the PUBLIC key is ever printed.
+SSHDIR=$DATA/ssh
+mkdir -p "$SSHDIR"; chown "$RG:$RG" "$SSHDIR"; chmod 700 "$SSHDIR"
+SSHKEY=$SSHDIR/id_ed25519
+if [ ! -s "$SSHKEY" ]; then
+    rm -f "$SSHKEY" "$SSHKEY.pub"
+    as_rg ssh-keygen -q -t ed25519 -N "" -C "rustguac-ha-addon" -f "$SSHKEY" >/dev/null 2>&1 \
+        || { echo "[rustguac] ERROR: could not generate the broker SSH key"; exit 1; }
+    echo "[rustguac] generated a new broker SSH key in /data/ssh"
+fi
+chown "$RG:$RG" "$SSHKEY"; chmod 600 "$SSHKEY"
+PUBKEY=$(as_rg ssh-keygen -y -f "$SSHKEY" 2>/dev/null | awk '{print $1" "$2}') || PUBKEY=""
+[ -n "$PUBKEY" ] || { echo "[rustguac] ERROR: broker SSH key is unreadable"; exit 1; }
+echo "[rustguac] RDP BROKER PUBLIC KEY (install on the RDP host with host-broker/install-key.sh): $PUBKEY rustguac-ha-addon"
+
+# Host-key pinning: known_hosts is written from the option and only ever
+# consulted with StrictHostKeyChecking=yes.
+BROKER_KEYTYPE=""
+if [ "$BROKER_ENABLED" = true ]; then
+    read -r hk_type hk_blob _ <<<"$BROKER_HOSTKEY"
+    if [[ "$hk_type" =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)$ && "$hk_blob" =~ ^AAAA[A-Za-z0-9+/]+=*$ ]]; then
+        BROKER_KEYTYPE=$hk_type
+        printf '%s %s %s\n' "$BROKER_HOST" "$hk_type" "$hk_blob" > "$SSHDIR/known_hosts"
+        chown "$RG:$RG" "$SSHDIR/known_hosts"; chmod 600 "$SSHDIR/known_hosts"
+    else
+        echo "[rustguac] RDP broker disabled: rdp_broker_host_key is empty or malformed (fallback: you type the RDP login)"
+        BROKER_ENABLED=false
+    fi
+fi
+[ "$BROKER_ENABLED" = true ] && echo "[rustguac] RDP broker enabled: ${BROKER_USER}@${BROKER_HOST}, host key pinned (${BROKER_KEYTYPE})" \
+    || echo "[rustguac] RDP broker not in use; RDP asks for the login"
+
 # --- launcher config (credentials live only here and in the nginx include) --
 jq -n \
   --arg key "$KEY" \
@@ -87,7 +141,11 @@ jq -n \
   --arg ru "$(opt rdp_username '')" --arg rpw "$(opt rdp_password '')" \
   --arg vh "$VNC_HOST" --argjson vp "$VNC_PORT" \
   --arg vpw "$(opt vnc_password '')" \
-  '{key:$key, rdp:{host:$rh,port:$rp,username:$ru,password:$rpw}, vnc:{host:$vh,port:$vp,password:$vpw}}' \
+  --argjson benabled "$BROKER_ENABLED" --arg buser "$BROKER_USER" --arg bhost "$BROKER_HOST" \
+  --arg bkey "$SSHKEY" --arg bkh "$SSHDIR/known_hosts" --arg bkt "$BROKER_KEYTYPE" \
+  --argjson nets "[$RDP_NETS]" \
+  '{key:$key, rdp:{host:$rh,port:$rp,username:$ru,password:$rpw}, vnc:{host:$vh,port:$vp,password:$vpw},
+    rdp_nets:$nets, broker:{enabled:$benabled,user:$buser,host:$bhost,key:$bkey,known_hosts:$bkh,key_type:$bkt}}' \
   > "$RUN/launcher.json"
 chown "$RG:$RG" "$RUN/launcher.json"
 

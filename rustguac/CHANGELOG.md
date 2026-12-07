@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+- RDP uses one-time credentials from an SSH broker on the RDP host
+  (`host-broker/`): the add-on generates an ed25519 key in /data/ssh, prints the
+  public key in the log on every start, and pins the host key
+  (`rdp_broker_host_key`). Sessions use NLA and ignore the self-signed cert.
+- New optional options: `rdp_broker_enabled`, `rdp_broker_user`,
+  `rdp_broker_host`, `rdp_broker_host_key`.
+- Fallback when the broker is off, slow or failing: a small login form (username
+  prefilled from `rdp_username`) whose credentials are used once and discarded.
+  rustguac's browser client has no credential prompt of its own.
+- Storing `rdp_password` is no longer recommended (still honoured if set).
+- Allow-list: the RDP network list also covers `rdp_broker_host`.
+
 ## 0.1.0
 
 - First release. Runs rustguac v1.15.3 (sol1/rustguac, prebuilt release

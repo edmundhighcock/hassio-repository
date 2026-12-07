@@ -16,11 +16,43 @@ release. No Java.
    rustguac's own pages, which need no separate login.
 
 The remote desktop is KDE Plasma's **KRdp** on the Linux desktop `resilience`
-(192.168.0.106, port 3389). KRdp's username and password are set in KDE:
-System Settings > Remote Desktop. Put those in `rdp_username` / `rdp_password`.
-If left empty, the remote end asks for them inside the session.
-The server certificate is self-signed, so certificate errors are ignored for
-RDP.
+(192.168.0.106). The server certificate is self-signed, so certificate errors
+are ignored for RDP.
+
+## RDP logins: the one-time broker
+
+Do not store the desktop password in the add-on. Instead, when you click
+**RDP** the add-on runs `ssh` to the RDP host. A forced command there
+(`host-broker/krdp-broker`) starts a temporary KRdp server on port 3390-3399
+with a random one-time username and password and prints them. The add-on uses
+them straight away (NLA security), keeps them in memory only, and never logs or
+writes them.
+
+Setup:
+
+1. Start the add-on. Its log shows one line starting
+   `RDP BROKER PUBLIC KEY (...)` followed by the public key. The key pair is
+   generated once in `/data/ssh` and the private key is never printed.
+2. Save that public key to a file on the RDP host and run
+   `host-broker/install-key.sh /path/to/key.pub <add-on host IP>` as the desktop
+   user (see `host-broker/README.md`).
+3. Open **Remote Desktop** and click **RDP**.
+
+The key can only issue sessions (no shell, no forwarding). To revoke it, delete
+its line from `~/.ssh/authorized_keys` on the RDP host.
+
+The RDP host's SSH host key is pinned: `rdp_broker_host_key` (default is the
+real key of `resilience`; it is public) is written to a known_hosts file and
+checked strictly. If it is empty or malformed the broker is disabled and the
+log says so. Set `rdp_broker_enabled: false` to turn the broker off.
+
+**Fallback.** If the broker is disabled, times out (about 15 s), fails or
+returns something invalid, RDP connects to `rdp_host:rdp_port` (normal KRdp,
+3389) with no stored credentials. rustguac's browser client has no credential
+prompt, so the add-on shows a small login page instead: username prefilled from
+`rdp_username`, you type the password. It is used once to open the session and
+then discarded. `rdp_password` is a legacy option: **do not set it**; if it is
+still set it is used in the fallback instead of the login page.
 
 ## Options
 
@@ -30,15 +62,19 @@ All are optional and have defaults.
 |---|---|---|
 | `rdp_host` | `192.168.0.106` | IPv4 literal recommended (see allow-list) |
 | `rdp_port` | `3389` | |
-| `rdp_username` | empty | |
-| `rdp_password` | unset | shown masked in the form |
+| `rdp_username` | empty | prefills the fallback login page |
+| `rdp_password` | unset | legacy; do not set (see above) |
+| `rdp_broker_enabled` | `true` | |
+| `rdp_broker_user` | `edmundhighcock` | SSH user on the RDP host |
+| `rdp_broker_host` | `rdp_host` | SSH host of the broker |
+| `rdp_broker_host_key` | resilience's ed25519 key | pinned; empty disables broker |
 | `vnc_host` | `192.168.0.187` | |
 | `vnc_port` | `5900` | |
 | `vnc_password` | unset | |
 
-Credentials are used only by a small server-side helper and by guacd. They are
-not written to the config rustguac reads, not logged, and never sent to the
-browser.
+VNC credentials, and any typed or broker-issued RDP login, are used only by a
+small server-side helper and by guacd. They are not written to the config
+rustguac reads, not logged, and never sent to the browser.
 
 ## Authentication
 

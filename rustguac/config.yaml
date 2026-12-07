@@ -1,6 +1,6 @@
 name: "rustguac"
 description: "Browser remote desktop (RDP, VNC) to LAN machines through the Home Assistant sidebar, via rustguac and guacd"
-version: "0.1.0"
+version: "0.2.0"
 slug: "rustguac"
 init: false
 startup: application
@@ -19,12 +19,17 @@ panel_icon: "mdi:remote-desktop"
 panel_admin: true
 watchdog: "tcp://[HOST]:8099"
 # Every option has a default or is optional, so adding options later never
-# blocks start. Credentials are optional and left empty: type them into the
-# add-on form. They are used server-side only and never logged.
+# blocks start. RDP logins come from the SSH broker (see DOCS.md) or are typed
+# at connect time; do not store a desktop password (rdp_password is legacy).
 options:
   rdp_host: "192.168.0.106"
   rdp_port: 3389
   rdp_username: ""
+  rdp_broker_enabled: true
+  rdp_broker_user: "edmundhighcock"
+  # The RDP host's public SSH host key (public, not secret). Pinned: the
+  # broker is never contacted without a match.
+  rdp_broker_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIAbKDbBp3rhGW/SYq1XgxK+Jjp+f5sHZw8yk5P1rWvf"
   vnc_host: "192.168.0.187"
   vnc_port: 5900
 schema:
@@ -32,6 +37,10 @@ schema:
   rdp_port: "port?"
   rdp_username: "str?"
   rdp_password: "password?"
+  rdp_broker_enabled: "bool?"
+  rdp_broker_user: "str?"
+  rdp_broker_host: "str?"
+  rdp_broker_host_key: "str?"
   vnc_host: "str?"
   vnc_port: "port?"
   vnc_password: "password?"

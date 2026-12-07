@@ -16,7 +16,8 @@ ARG RUSTGUAC_SHA256_ARM64=7a4487926bd7adc1e8963a9e9af0cef184e5659942a8add84cb614
 
 # Runtime libraries for guacd (the list from rustguac's own image, minus the
 # Chromium/Xvnc/ghostscript parts used only for web and VDI sessions), plus
-# nginx (ingress front), python3 (tiny launcher), jq, curl, tini.
+# nginx (ingress front), python3 (tiny launcher), openssh-client (RDP
+# credential broker), jq, curl, tini.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libcairo2 libjpeg62-turbo libpng16-16t64 libwebp7 \
         libssh2-1 libssl3t64 libvncclient1 \
@@ -25,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libavcodec61 libavformat61 libavutil59 libswscale8 \
         libtelnet2 libwebsockets19t64 \
         libfreerdp3-3 libfreerdp-client3-3 libwinpr3-3 \
-        ca-certificates curl jq tini nginx python3 util-linux \
+        ca-certificates curl jq tini nginx python3 util-linux openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default
 
