@@ -1,6 +1,6 @@
 name: "rustguac"
 description: "Browser remote desktop (RDP, VNC) to LAN machines through the Home Assistant sidebar, via rustguac and guacd"
-version: "0.2.1"
+version: "0.2.2"
 slug: "rustguac"
 init: false
 startup: application
@@ -32,6 +32,7 @@ options:
   rdp_broker_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIAbKDbBp3rhGW/SYq1XgxK+Jjp+f5sHZw8yk5P1rWvf"
   vnc_host: "192.168.0.187"
   vnc_port: 5900
+  mac_left_option_as_alt: true
 schema:
   rdp_host: "str?"
   rdp_port: "port?"
@@ -43,6 +44,7 @@ schema:
   rdp_broker_host_key: "str?"
   vnc_host: "str?"
   vnc_port: "port?"
+  mac_left_option_as_alt: "bool?"
   vnc_password: "password?"
 # /data holds the sqlite database and the generated ingress API key. Session
 # recordings are not kept. Nothing there is worth restoring from a backup:

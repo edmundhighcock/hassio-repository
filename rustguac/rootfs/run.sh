@@ -42,6 +42,17 @@ if [ "$BROKER_ENABLED" = true ]; then
     host_ok "$BROKER_HOST" || { echo "[rustguac] invalid rdp_broker_host, using rdp_host"; BROKER_HOST=$RDP_HOST; }
 fi
 
+# Mac keyboards: left Option as a real Alt (true, default) or both Options as
+# AltGr (false, Guacamole's upstream behaviour). The browser may need a hard
+# refresh after a change, since Keyboard.js is a static file.
+if [ "$(optb mac_left_option_as_alt true)" = false ]; then
+    install -m 644 "$APP/Keyboard.js.upstream" "$APP/static/guac/Keyboard.js"
+    echo "[rustguac] Mac keyboards: both Option keys sent as AltGr (upstream)"
+else
+    install -m 644 "$APP/Keyboard.js.leftalt" "$APP/static/guac/Keyboard.js"
+    echo "[rustguac] Mac keyboards: left Option sent as Alt, right Option as AltGr"
+fi
+
 # Allow-list: the configured host as /32 when it is an IPv4 literal, else the
 # private ranges (a hostname cannot be pinned without resolving it).
 # Prints a JSON list body: "127.0.0.0/8", "<host>/32"... for IPv4 literals.

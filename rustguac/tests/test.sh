@@ -27,6 +27,16 @@ hasnt(){ grep -q -- "$2" <<<"$3" && bad "$1 (found '$2')" || ok "$1"; }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
 docker build -q -t $IMG . >/dev/null || { echo "build failed"; exit 99; }
+
+# Mac Option handling: both Keyboard.js variants exist, and run.sh installs the
+# right one for mac_left_option_as_alt (default true).
+kb_after() { # $1 = options JSON; prints the AltGr line of the installed Keyboard.js
+    docker run --rm --entrypoint sh -e OPTIONS=/tmp/o.json $IMG -c \
+        "printf '%s' '$1' > /tmp/o.json; timeout 5 /run.sh >/dev/null 2>&1; grep -F 'altIsTypableOnly && (this.keysym' /opt/rustguac/static/guac/Keyboard.js"
+}
+has "keyboard: default is left Option as Alt" 'altIsTypableOnly && (this.keysym === 0xFFEA)' "$(kb_after '{}')"
+hasnt "keyboard: default no longer converts Alt_L" '0xFFE9 ||' "$(kb_after '{}')"
+has "keyboard: false restores upstream" '(this.keysym === 0xFFE9 || this.keysym === 0xFFEA)' "$(kb_after '{"mac_left_option_as_alt":false}')"
 docker network rm $NET >/dev/null 2>&1
 docker network create --subnet 172.30.32.0/23 $NET >/dev/null || { echo "network create failed"; exit 99; }
 

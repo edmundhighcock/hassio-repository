@@ -49,6 +49,22 @@ RUN set -eu; \
     ldd /opt/rustguac/sbin/guacd /opt/rustguac/bin/rustguac | { ! grep 'not found'; }; \
     groupadd -r rustguac; useradd -r -g rustguac -d /nonexistent -s /usr/sbin/nologin rustguac
 
+# On a Mac, Guacamole's keyboard sends BOTH Option keys as AltGr (its
+# altIsTypableOnly quirk), so the remote side never sees Alt, and Option+Enter
+# arrives as plain Enter. Build a second copy of Keyboard.js that converts only
+# right Option (Alt_R, 0xFFEA) to AltGr, so left Option is a real Alt (Meta in a
+# terminal) and right Option still types AltGr characters. run.sh installs one
+# of the two at start (option mac_left_option_as_alt). Fail the build if
+# upstream changes the line.
+RUN set -eu; d=/opt/rustguac/static/guac; \
+    old='(this.keysym === 0xFFE9 || this.keysym === 0xFFEA)'; \
+    grep -qF "$old" "$d/Keyboard.js"; \
+    cp -p "$d/Keyboard.js" /opt/rustguac/Keyboard.js.upstream; \
+    sed 's/(this\.keysym === 0xFFE9 || this\.keysym === 0xFFEA)/(this.keysym === 0xFFEA)/' \
+        "$d/Keyboard.js" > /opt/rustguac/Keyboard.js.leftalt; \
+    ! grep -qF "$old" /opt/rustguac/Keyboard.js.leftalt; \
+    grep -qF 'altIsTypableOnly && (this.keysym === 0xFFEA)' /opt/rustguac/Keyboard.js.leftalt
+
 COPY rootfs/ /
 RUN chmod a+x /run.sh /opt/launcher/launcher.py
 

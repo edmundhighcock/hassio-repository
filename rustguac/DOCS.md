@@ -71,6 +71,7 @@ All are optional and have defaults.
 | `vnc_host` | `192.168.0.187` | |
 | `vnc_port` | `5900` | |
 | `vnc_password` | unset | |
+| `mac_left_option_as_alt` | `true` | Mac browsers: left Option sent as Alt, right Option as AltGr. `false` = both as AltGr (Guacamole's default). Hard-refresh the panel after changing. |
 
 VNC credentials, and any typed or broker-issued RDP login, are used only by a
 small server-side helper and by guacd. They are not written to the config

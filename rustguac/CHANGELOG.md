@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- New option `mac_left_option_as_alt` (default `true`). On a Mac, Guacamole
+  sends both Option keys as AltGr, so the remote side never sees Alt and
+  Option+Enter arrives as plain Enter. With the option on, left Option is sent
+  as Alt and right Option stays AltGr for typing characters. `false` restores
+  the upstream behaviour. Hard-refresh the panel after changing it.
+
 ## 0.2.1
 
 - RDP sessions enable the graphics pipeline and H.264 (`enable_gfx`,
