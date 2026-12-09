@@ -73,7 +73,10 @@
     note = document.createElement("p");
     note.id = "rg-auto-note";
     note.style.cssText = "margin:.8em 0 0;font-size:.9em;opacity:.85";
-    function paint() { note.textContent = "Reconnecting automatically in " + left + " s (attempt " + (n + 1) + " of " + MAX_AUTO + "). "; }
+    var msg = document.createElement("span");
+    note.appendChild(msg);
+    /* write into the span only: setting note.textContent would delete the Cancel link */
+    function paint() { msg.textContent = "Reconnecting automatically in " + left + " s (attempt " + (n + 1) + " of " + MAX_AUTO + "). "; }
     paint();
     var a = document.createElement("a");
     a.href = "#"; a.textContent = "Cancel"; a.style.color = "inherit";
