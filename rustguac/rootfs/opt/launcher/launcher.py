@@ -9,7 +9,7 @@ page. Credentials stay in this process; the browser never sees them, and
 nothing here logs request bodies or credentials.
 
   GET /launch/info              -> hosts/ports only (no credentials)
-  GET /launch/rdp?w=&h=         -> 302 to ../client/<id>?ticket=...
+  GET /launch/rdp?w=&h=         -> 302 to ../client/<id>?ticket=...&rg=rdp
                                    (or, with no broker and no stored password,
                                    a small login form that POSTs back here)
   POST /launch/rdp              -> form login for that fallback; used once
@@ -260,7 +260,9 @@ class H(BaseHTTPRequestHandler):
             log("%s: %s" % (kind, type(e).__name__))
             return self.reply(502, "could not start the session: %s\n" % type(e).__name__)
         # Relative, so it survives the ingress prefix.
-        self.reply(302, "", extra={"Location": "../client/%s?ticket=%s" % (quote(str(sid)), quote(t))})
+        # &rg=<kind> tells the client-page script (srv/rg-reconnect.js) which
+        # launcher endpoint to go back to; rustguac ignores unknown parameters.
+        self.reply(302, "", extra={"Location": "../client/%s?ticket=%s&rg=%s" % (quote(str(sid)), quote(t), kind)})
 
 
 if __name__ == "__main__":

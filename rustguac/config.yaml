@@ -1,6 +1,6 @@
 name: "rustguac"
 description: "Browser remote desktop (RDP, VNC) to LAN machines through the Home Assistant sidebar, via rustguac and guacd"
-version: "0.2.2"
+version: "0.2.3"
 slug: "rustguac"
 init: false
 startup: application

@@ -115,6 +115,24 @@ done
 expect "static script via prefix" 200 "$(code $U/guac/Client.js)"
 expect "css via prefix" 200 "$(code $U/rustguac.css)"
 has "iframe focus snippet injected" "frameElement" "$CL"
+has "reconnect script injected under the prefix" "<script src=\"$P/rg-reconnect.js\"></script></body>" "$CL"
+RJS=$(curl -s -D /tmp/rg-h.$$ $U/rg-reconnect.js)
+expect "reconnect script served via prefix" 200 "$(code $U/rg-reconnect.js)"
+has "reconnect script is javascript" "launch/" "$RJS"
+has "reconnect script: Close goes to the launcher page" 'new URL("../", location.href)' "$RJS"
+has "reconnect script: Reconnect goes to the launcher" '"../launch/" + kind' "$RJS"
+hasnt "reconnect script: no absolute root paths" "[\"']/\(connections\|api\)" "$RJS"
+rm -f /tmp/rg-h.$$
+# Behaviour under a stub DOM: targets under the ingress prefix, backoff, cap, user Disconnect.
+if command -v node >/dev/null; then
+  RB=$(node tests/rg-reconnect.test.js "$P")
+  has "reconnect (stub DOM): Reconnect -> launcher kind under prefix" "ha.example$P/launch/vnc?w=" "$RB"
+  has "reconnect (stub DOM): Close -> launcher page under prefix" "\"https://ha.example$P/\"\]" "$RB"
+  has "reconnect (stub DOM): backoff then cap" '"delays":\[3000,10000,30000,null\]' "$RB"
+  has "reconnect (stub DOM): healthy session resets the budget" '"stableReset":3000' "$RB"
+  has "reconnect (stub DOM): user Disconnect and share links/other pages never auto-retry" '"inert":true,"share":true' "$RB"
+  has "reconnect (stub DOM): no auto retry after Disconnect" '"userDisconnect":0' "$RB"
+else echo "info: node not found, stub-DOM reconnect tests skipped"; fi
 HDRS=$(curl -s -D - -o /dev/null $U/client/x)
 hasnt "X-Frame-Options removed" "^x-frame-options" "$(tr 'A-Z' 'a-z' <<<"$HDRS")"
 hasnt "frame-ancestors CSP removed" "frame-ancestors" "$HDRS"
@@ -131,7 +149,8 @@ hasnt "forged X-Ingress-Path cannot inject" "<script>alert" "$BAD"
 # Launch VNC: session created, ticket redirect relative, websocket upgrades, guacd reaches target.
 LOC=$(curl -s -D - -o /dev/null "$U/launch/vnc?w=1024&h=768" | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}')
 has "launch redirects relatively to client page" '^\.\./client/[0-9a-f-]\+?ticket=wst_' "$LOC"
-SID=$(sed -E 's#^\.\./client/([^?]+)\?.*#\1#' <<<"$LOC"); TICKET=$(sed -E 's#.*ticket=##' <<<"$LOC")
+has "launch redirect carries the session kind for reconnect" '&rg=vnc$' "$LOC"
+SID=$(sed -E 's#^\.\./client/([^?]+)\?.*#\1#' <<<"$LOC"); TICKET=$(sed -E 's#.*ticket=([^&]*).*#\1#' <<<"$LOC")
 expect "client page for the new session" 200 "$(code "$U/client/$SID?ticket=$TICKET")"
 WS=$(python3 -I - "$U" "$SID" "$TICKET" <<'PY'
 import socket, sys, base64, os, re
@@ -290,7 +309,7 @@ jqb() { jq -r "$1" <<<"$BODY"; }
 
 lt good
 has "(a) good broker: redirect" "302" "$HDR"
-has "(a) redirects to client page" '^\.\./client/sid1?ticket=wst_t' "$LOCN"
+has "(a) redirects to client page" '^\.\./client/sid1?ticket=wst_t&rg=rdp$' "$LOCN"
 expect "(a) session security nla" nla "$(jqb .security)"
 expect "(a) session ignore_cert" true "$(jqb .ignore_cert)"
 expect "(a) session enable_gfx" true "$(jqb .enable_gfx)"

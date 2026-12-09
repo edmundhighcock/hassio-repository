@@ -54,6 +54,14 @@ prompt, so the add-on shows a small login page instead: username prefilled from
 then discarded. `rdp_password` is a legacy option: **do not set it**; if it is
 still set it is used in the fallback instead of the login page.
 
+**Dropped connections.** The browser's websocket can drop on its own every
+10-20 minutes (Nabu Casa remote access). rustguac cannot resume a session, and
+the one-time RDP login is spent, so the add-on retries by itself: 3, 10 and
+30 s after a drop it asks the launcher for a fresh login and a new session
+(at most three times in a row; the dialog has a Cancel link). **Reconnect** does
+the same at once, and **Close** returns to the launcher page. Disconnect, which
+you press yourself, is never retried.
+
 ## Options
 
 All are optional and have defaults.

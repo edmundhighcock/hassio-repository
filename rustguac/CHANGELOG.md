@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3
+
+- Fix: after the browser's websocket drops (typically on the Nabu Casa or
+  ingress leg after 9-20 minutes) rustguac shows "Session Ended" with a dead
+  Reconnect and a Close that lands on its unconfigured Connections page. rustguac
+  1.15.3 cannot re-attach a session: the first websocket owns the guacd stream
+  and its end completes the session, and the one-time RDP login is spent.
+  An injected script (`rg-reconnect.js`, client page only) now sends Reconnect
+  through the launcher (fresh broker credentials, new session, same kind, same
+  window size logic) and Close to the launcher page, and retries automatically
+  after a drop: after 3, 10 and 30 s, at most 3 times in a row, with a Cancel
+  link. A session that ran 2 minutes resets the count. Explicit Disconnect and
+  share links are never retried.
+- The launcher's redirect to the client page now ends in `&rg=<rdp|vnc>`.
+
 ## 0.2.2
 
 - New option `mac_left_option_as_alt` (default `true`). On a Mac, Guacamole
