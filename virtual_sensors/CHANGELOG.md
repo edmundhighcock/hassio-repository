@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.7.1
+
+`hp_control`: **Boost now**, a timed override of the planner (same pattern as
+the EV module's Charge now). `button.hp_boost_now` holds the heat pump at
+heat / `hp_boost_setpoint_c` (30) / fan `high` (the pump's top fan mode; its
+modes are auto, low, medium, high) and the Dyson at 100 % for `hp_boost_hours`
+(new, optional, default 2). `button.hp_boost_stop` ends it at once. Status:
+`sensor.hp_boost` (`on`/`off`; attributes `until`, `since`, `remaining`,
+`remaining_min`, `reason`, `reason_ended`, `ended_at`, `timeout_h`).
+
+- The boost is the executor's own target, so the controller does not fight it:
+  it uses the same send-on-change path (no redundant IR beeps; pressing again
+  only extends the end time), the same grace window (the Dyson's bounce back
+  is not a manual override) and the same retry limits.
+- Still in force while boosting: arming (a refused press while disarmed or in
+  shadow mode, with a Logbook entry; disarming ends a running boost), TV
+  quiet (nothing sent; the boost carries on afterwards), the house budget cap
+  (a phase overload still cuts the pump), the night bedroom cap, the
+  manual-override hold-off, the retry limits, and the rule not to command a
+  device that is unknown or unavailable. Ignored: the plan, the comfort
+  minimum, stale-data safe hold.
+- End (timer, Stop, or a restart past the end time): replan and a control pass
+  at once; the planner's target is then applied. Logbook entries at start and
+  end (no phone push). State persists across restarts. The house planner sees
+  boost power for the boost's slots.
+- Existing installs keep working: `hp_boost_hours` is optional.
+
+Control panel card (storage-mode dashboard; tap starts, hold stops):
+
+```yaml
+# One card: tap = start the boost, hold = stop it. Shows off / on and the time left.
+type: tile
+entity: sensor.hp_boost
+name: Heat pump boost
+icon: mdi:heat-pump
+state_content:
+  - state
+  - remaining
+tap_action:
+  action: perform-action
+  perform_action: button.press
+  target:
+    entity_id: button.hp_boost_now
+hold_action:
+  action: perform-action
+  perform_action: button.press
+  target:
+    entity_id: button.hp_boost_stop
+icon_tap_action:
+  action: perform-action
+  perform_action: button.press
+  target:
+    entity_id: button.hp_boost_now
+```
+
+Tests: `hpcontrol/boost_test.go` (start, stop, expiry, option, refusal,
+disarm, restart persistence and expiry while down, Dyson bounce, no redundant
+commands, hand change, TV quiet / house cap / bedroom cap, host routing).
+
 ## 0.7.0
 
 New module `blanket_control`: keeps dahlia tubers in the tool shed between a

@@ -20,6 +20,16 @@ const Name = "hp_control"
 // ButtonReplan is the object id of the "Replan heat pump" button.
 const ButtonReplan = "replan_heat_pump"
 
+// Boost now override (0.7.1): button.hp_boost_now / button.hp_boost_stop and
+// the status sensor.hp_boost. Object ids carry no domain prefix.
+const (
+	ButtonBoost     = "hp_boost_now"
+	ButtonBoostStop = "hp_boost_stop"
+	ObjBoost        = "hp_boost"
+	// DefaultBoostHours is the override's length when hp_boost_hours is absent.
+	DefaultBoostHours = 2.0
+)
+
 // Output object ids (sensor.<id>).
 const (
 	ObjState    = "hp_controller_state"
@@ -97,6 +107,7 @@ type options struct {
 	GraceS        *int     `json:"hp_command_grace_s"`
 	StaleMin      *int     `json:"hp_stale_after_min"`
 	SensorStale   *int     `json:"hp_sensor_stale_min"`
+	BoostH        *float64 `json:"hp_boost_hours"`
 }
 
 type errPoint struct {
@@ -119,6 +130,8 @@ type persisted struct {
 	// and without forgetting a manual override.
 	WasActive     bool      `json:"was_active,omitempty"`
 	OverrideUntil time.Time `json:"override_until,omitempty"`
+	// Boost now override: survives a restart (ends at its own time).
+	Boost *boostPersist `json:"boost,omitempty"`
 }
 
 type reading struct {
@@ -148,6 +161,9 @@ type Module struct {
 	cmdGrace    time.Duration
 	staleAfter  time.Duration
 	sensorStale time.Duration
+	boostFor    time.Duration
+
+	boost boostPersist
 
 	comfort          map[string]reading
 	outdoor, bedroom reading
@@ -242,6 +258,7 @@ func (m *Module) Outputs() []modules.OutputSpec {
 		mk(ObjArmed, "HP control armed", "", ""),
 		mk(ObjLastCmd, "HP last command", "", ""),
 		mk(ObjOverride, "HP override", "", ""),
+		mk(ObjBoost, "HP boost", "", ""),
 		{ObjectID: ObjHeartbeat, UniqueID: "virtual_sensors_" + ObjHeartbeat, Name: "HP controller heartbeat", DeviceClass: "timestamp"},
 	}
 }
@@ -352,6 +369,18 @@ func (m *Module) Init(b []byte) error {
 			}
 			m.ex.wasActive = ps.WasActive
 			m.ex.overrideUntil = ps.OverrideUntil
+			if ps.Boost != nil {
+				m.boost = *ps.Boost
+			}
+		}
+	}
+	if m.boost.On {
+		if m.live {
+			log.Printf("%s: boost override restored, until %s", Name, m.boost.Until.Format(time.RFC3339))
+		} else {
+			// Shadow mode never drives the devices: a boost cannot be on.
+			m.boost.On, m.boost.Note = false, "ended: hp_mode is shadow"
+			m.boost.EndedReason, m.boost.EndedAt = "disarmed", m.boost.Until
 		}
 	}
 	m.hub.SetHP(m.HousePlan) // read-only for the house planner
@@ -368,7 +397,7 @@ func (m *Module) Init(b []byte) error {
 // Persist implements modules.Module.
 func (m *Module) Persist() ([]byte, error) {
 	return json.Marshal(persisted{Prices: m.prices, Errs: m.errs, Days: m.days,
-		WasActive: m.ex.wasActive, OverrideUntil: m.ex.overrideUntil})
+		WasActive: m.ex.wasActive, OverrideUntil: m.ex.overrideUntil, Boost: &m.boost})
 }
 
 // InitialStates implements modules.InitialStater.
@@ -469,6 +498,9 @@ func (m *Module) OnStateUpdate(u modules.StateUpdate) []modules.OutputUpdate {
 			m.ex.overrideUntil, m.ex.overrideWhy = time.Time{}, ""
 			m.ex.sent = map[string]*sentRec{}
 			m.ex.grace = map[string]*graceRec{}
+			if m.boost.On && !u.Replay {
+				m.endBoost(m.now, "disarmed", "the controller was disarmed; the devices are left as they are")
+			}
 		}
 	case u.EntityID == tvTimerEnt:
 		m.ex.onTimer(u.State == "active", m.now)
@@ -710,6 +742,10 @@ func (m *Module) snapshotPlan() {
 		snap = make(map[int64]float64, len(m.plan.Slots))
 		for _, s := range m.plan.Slots {
 			snap[s.Start.Unix()] = m.p.PowerW(s.Level)
+			// A boost override draws boost power whatever the plan says.
+			if m.boost.On && s.Start.Add(quarter).After(m.boost.Since) && s.Start.Before(m.boost.Until) {
+				snap[s.Start.Unix()] = m.p.PBoostW
+			}
 		}
 	}
 	m.snapMu.Lock()
@@ -833,21 +869,32 @@ func (m *Module) resolve(now time.Time) {
 
 // Buttons implements modules.Buttoned.
 func (m *Module) Buttons() []modules.ButtonSpec {
-	return []modules.ButtonSpec{{ObjectID: ButtonReplan, UniqueID: "virtual_sensors_" + ButtonReplan, Name: "Replan heat pump"}}
+	return []modules.ButtonSpec{
+		{ObjectID: ButtonReplan, UniqueID: "virtual_sensors_" + ButtonReplan, Name: "Replan heat pump"},
+		{ObjectID: ButtonBoost, UniqueID: "virtual_sensors_button_" + ButtonBoost, Name: "Heat pump boost now"},
+		{ObjectID: ButtonBoostStop, UniqueID: "virtual_sensors_button_" + ButtonBoostStop, Name: "Stop heat pump boost"},
+	}
 }
 
 // OnButton implements modules.Buttoned: replan now. Without comfort/outdoor
 // readings or prices replan just clears the plan, so a press is harmless.
 func (m *Module) OnButton(objectID string, now time.Time) []modules.OutputUpdate {
-	if objectID != ButtonReplan {
-		return nil
-	}
-	log.Printf("%s: replan requested (button)", Name)
 	if now.After(m.now) {
 		m.now = now
 	}
-	m.replan(now)
-	return m.publishAll(now, true)
+	switch objectID {
+	case ButtonReplan:
+		log.Printf("%s: replan requested (button)", Name)
+		m.replan(now)
+		return m.publishAll(now, true)
+	case ButtonBoost:
+		m.startBoost(now)
+		return m.publishAll(now, true)
+	case ButtonBoostStop:
+		m.stopBoost(now)
+		return m.publishAll(now, true)
+	}
+	return nil
 }
 
 // OnTick implements modules.Ticker.
@@ -864,6 +911,10 @@ func (m *Module) OnTick(now time.Time) []modules.OutputUpdate {
 	}
 	live := m.ex.active(m)
 	m.hub.SetArmed(nil, &live)
+	if m.boost.On && !now.Before(m.boost.Until) {
+		m.boostExpired(now)
+		re = true
+	}
 	m.act(now)
 	return m.publishAll(now, re)
 }
@@ -896,6 +947,26 @@ func (m *Module) decide(now time.Time) (state, cmd, reason string) {
 	tail := ""
 	if len(notes) > 0 {
 		tail = " [" + strings.Join(notes, "; ") + "]"
+	}
+	if m.ex.active(m) && !m.now.IsZero() && m.boost.On {
+		tg := m.target(now)
+		state = "boost"
+		reason = fmt.Sprintf("boost until %s: heat %.0f C, fan %s, Dyson 100%%; the plan is ignored", m.boost.Until.In(m.p.Loc).Format("15:04"), m.boostSet, fanHigh)
+		if tg.Kind != "boost" {
+			state = tg.Kind
+			reason += "; " + tg.Reason
+		}
+		switch {
+		case m.ex.quiet(now):
+			state, reason = "tv_quiet", "TV quiet: nothing is sent (boost resumes afterwards)"+tail
+		case now.Before(m.ex.overrideUntil):
+			state, reason = "override", "manual override until "+m.ex.overrideUntil.In(m.p.Loc).Format("15:04")+" (boost is on)"+tail
+		}
+		cmd = "none"
+		if cs := m.describeCalls(tg); len(cs) > 0 {
+			cmd = strings.Join(cs, "; ")
+		}
+		return state, cmd, reason
 	}
 	if m.ex.active(m) && !m.now.IsZero() {
 		if tg := m.target(now); tg.Kind == "safe_hold" {

@@ -231,6 +231,9 @@ configuration:
   hp_switch_penalty_kr:
     name: "HP: level change penalty (kr)"
     description: "Every IR command beeps. Default 0.3."
+  hp_boost_hours:
+    name: "HP: boost-now length (hours)"
+    description: "button.hp_boost_now holds the heat pump at the boost set-point, fan high and the Dyson at 100 % for this long, ignoring the plan. Default 2 (0.1 to 12)."
   hwc_price_adder_ore:
     name: "Price adder (öre/kWh)"
     description: "Transfer + energy tax + supplier fee, excl. VAT. Update each January. Default 55.1."

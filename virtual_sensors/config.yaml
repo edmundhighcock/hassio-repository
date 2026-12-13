@@ -1,6 +1,6 @@
 name: "Virtual Sensors"
 description: "Derived sensors computed from other HA entities, published via MQTT discovery"
-version: "0.7.0"
+version: "0.7.1"
 slug: "virtual_sensors"
 init: false
 startup: application
@@ -174,6 +174,7 @@ schema:
   hp_sensor_stale_min: "int(30,1440)?" # default 180: a comfort sensor older than this is ignored
   hp_evening_penalty_kr: "float?" # default 3.0 per running slot
   hp_switch_penalty_kr: "float?" # default 0.3 per level change
+  hp_boost_hours: "float(0.1,12)?" # default 2 (0.7.1): how long button.hp_boost_now overrides the plan
   # --- house_planner (0.5.0): one budget per phase shared by the controllers.
   # Every key optional, NO entry under options:; Go applies the default and
   # replaces an out-of-range value with it (logged). It needs ev_control

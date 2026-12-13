@@ -185,6 +185,14 @@ func (m *Module) configureExec(o options) []string {
 			msgs = append(msgs, "hp_override_hold_h out of range (0.25-24); default applied")
 		}
 	}
+	m.boostFor = time.Duration(DefaultBoostHours * float64(time.Hour))
+	if o.BoostH != nil {
+		if *o.BoostH >= 0.1 && *o.BoostH <= 12 {
+			m.boostFor = time.Duration(*o.BoostH * float64(time.Hour))
+		} else {
+			msgs = append(msgs, "hp_boost_hours out of range (0.1-12); default applied")
+		}
+	}
 	if o.GraceS != nil {
 		if *o.GraceS >= 10 && *o.GraceS <= 900 {
 			m.cmdGrace = time.Duration(*o.GraceS) * time.Second
@@ -324,6 +332,19 @@ func (m *Module) baseTarget(now time.Time) Target {
 	pr := m.presenceNow()
 	mk := func(l Level, kind, why string) Target {
 		return Target{Level: l, Pct: m.p.DysonPct(now, l, pr), Kind: kind, Reason: why}
+	}
+	if m.boost.On {
+		// Boost now: heat at the boost set-point, fan high, Dyson 100 %. The
+		// plan, the comfort minimum and stale data are not consulted; what
+		// stays (target() and act()): the house budget cap, TV quiet, the
+		// manual-override hold-off, arming, the retry limits, and here the
+		// night bedroom cap.
+		if m.p.IsNight(now) {
+			if b, ok := m.bedroomNow(now); ok && b > m.p.BedroomCap {
+				return mk(Off, "bedroom_cap", fmt.Sprintf("bedroom %.1f C above the night cap %.1f C", b, m.p.BedroomCap))
+			}
+		}
+		return Target{Level: Boost, Pct: 100, Kind: "boost", Reason: "boost now"}
 	}
 	if r := m.degradedReason(now); r != "" {
 		return mk(Hold, "safe_hold", r)
@@ -749,6 +770,8 @@ func (e *executor) liveOutputs(m *Module, now time.Time, force bool) []modules.O
 		oa["reason"] = e.overrideWhy
 	}
 	put(ObjOverride, ov, oa)
+	bst, battrs := m.boostOutput()
+	put(ObjBoost, bst, battrs)
 	if !now.IsZero() && (e.hbAt.IsZero() || now.Sub(e.hbAt) >= heartbeatEvery || force) {
 		e.hbAt = now
 		outs = append(outs, modules.OutputUpdate{ObjectID: ObjHeartbeat, Time: now,

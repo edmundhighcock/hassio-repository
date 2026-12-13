@@ -662,6 +662,49 @@ percentage, or `fan.turn_off`, only on change.
 * Nothing is sent before 30 s after the link comes up, on warm-up replay, or
   while the link is down.
 
+### Boost now (0.7.1)
+
+`button.hp_boost_now` starts a boost for `hp_boost_hours` (default 2): heat,
+`hp_boost_setpoint_c` (30), fan `high` (the pump's highest mode), Dyson 100 %,
+plan ignored. `button.hp_boost_stop` ends it. `sensor.hp_boost` reports `on` or
+`off` with `until`, `remaining`, `remaining_min`, `reason` (why a press was
+refused) and `reason_ended` (`stopped`, `timeout`, `expired_while_down`,
+`disarmed`). It only works while the controller is live and armed; otherwise
+the press does nothing, says why on the sensor and writes a Logbook entry.
+Because the boost is the executor's target, commands are sent on change only,
+and the Dyson's echo inside `hp_command_grace_s` is not an override. Kept while
+boosting: TV quiet, house budget cap, night bedroom cap, manual-override
+hold-off, command retry limits. At the end (or Stop, or a restart past the end)
+the plan is recomputed and applied at once. Logbook entries at start and end.
+State persists in `/data/hp_control-state.json`. Lovelace card (one card, tap
+starts, hold stops):
+
+```yaml
+# One card: tap = start the boost, hold = stop it. Shows off / on and the time left.
+type: tile
+entity: sensor.hp_boost
+name: Heat pump boost
+icon: mdi:heat-pump
+state_content:
+  - state
+  - remaining
+tap_action:
+  action: perform-action
+  perform_action: button.press
+  target:
+    entity_id: button.hp_boost_now
+hold_action:
+  action: perform-action
+  perform_action: button.press
+  target:
+    entity_id: button.hp_boost_stop
+icon_tap_action:
+  action: perform-action
+  perform_action: button.press
+  target:
+    entity_id: button.hp_boost_now
+```
+
 Published (MQTT discovery): `sensor.hp_controller_state` (shadow: would_off,
 would_hold, would_boost, floor_at_risk, degraded, idle; live adds safe_hold,
 below_min, bedroom_cap, override, tv_quiet; attribute `reason`, `shadow`),
