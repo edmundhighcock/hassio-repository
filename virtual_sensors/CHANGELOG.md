@@ -17,7 +17,7 @@ the car was charging; the controller then paused the charger.
   push and Logbook entry, which failed as "notification call failed: not
   connected") are held and sent at link-up.
 - `hp_control`: a replayed "armed off" no longer clears a restored manual
-  override (the boost was already guarded). `hw_control`: checked, no change.
+  override (the boost was already guarded). `hw_control`: checked, no change. Replayed TV quiet values (timer, boolean) in `hp_control` no longer decide that quiet started, so a stale replayed "active" cannot end a persisted boost; live presses are unchanged.
 - Tests: the 2026-12-17 sequence through `host.New`, and the held-call
   behaviour.
 

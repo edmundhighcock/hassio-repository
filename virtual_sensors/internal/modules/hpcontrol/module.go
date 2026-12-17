@@ -507,8 +507,16 @@ func (m *Module) OnStateUpdate(u modules.StateUpdate) []modules.OutputUpdate {
 			}
 		}
 	case u.EntityID == tvTimerEnt:
+		// 0.7.3: a replayed (history) value must not decide that quiet
+		// started; the current-state snapshot that follows sets it.
+		if u.Replay {
+			break
+		}
 		m.ex.onTimer(u.State == "active", m.now)
 	case u.EntityID == tvActiveEnt:
+		if u.Replay {
+			break
+		}
 		m.ex.onTVBool(u.State == "on", m.now)
 	case u.EntityID == climateEnt:
 		m.hpState = u.State
