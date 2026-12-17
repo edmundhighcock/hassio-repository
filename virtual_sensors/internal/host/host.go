@@ -80,6 +80,18 @@ type Host struct {
 	queued      []queuedResult
 	lastPersist time.Time
 	lastTick    time.Time
+
+	// 0.7.3: until the first LinkUp (connected, history replayed, current
+	// states loaded) service calls are held here, not failed as "not
+	// connected"; LinkUp sends them.
+	everUp  bool
+	preLink []deferredCall
+}
+
+type deferredCall struct {
+	m modules.Module
+	a modules.Actor
+	e modules.Effect
 }
 
 type prefixRoute struct {
@@ -304,12 +316,21 @@ func (h *Host) Press(objectID string) {
 // through ha: subscribed, and the current-state snapshot dispatched.
 func (h *Host) LinkUp(ha HA) {
 	h.ha = ha
+	h.everUp = true
 	now := h.Clock.Now()
 	for _, m := range h.mods {
 		if l, ok := m.(modules.LinkAware); ok {
 			h.publish(l.OnLink(true, now))
 			h.afterCall()
 		}
+	}
+	held := h.preLink
+	h.preLink = nil
+	for _, d := range held {
+		h.execute(d.m, d.a, d.e)
+	}
+	if len(held) > 0 {
+		h.afterCall()
 	}
 }
 
@@ -376,6 +397,10 @@ func (h *Host) execute(m modules.Module, a modules.Actor, e modules.Effect) {
 		h.Persist(m)
 	case modules.EffectCallService:
 		now := h.Clock.Now()
+		if h.ha == nil && !h.everUp {
+			h.preLink = append(h.preLink, deferredCall{m, a, e})
+			return
+		}
 		if h.ha == nil {
 			h.queued = append(h.queued, queuedResult{a, modules.CommandResult{CorrID: e.CorrID, Err: "not connected", At: now}})
 			return

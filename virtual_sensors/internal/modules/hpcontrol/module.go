@@ -495,7 +495,11 @@ func (m *Module) OnStateUpdate(u modules.StateUpdate) []modules.OutputUpdate {
 		m.ex.armed, m.ex.armedOK = u.State == "on", u.State == "on" || u.State == "off"
 		if u.State == "off" {
 			// Disarming clears the override so off-then-on re-arms cleanly.
-			m.ex.overrideUntil, m.ex.overrideWhy = time.Time{}, ""
+			// 0.7.3: not on a replayed point (stale history must not clear a
+			// restored manual override).
+			if !u.Replay {
+				m.ex.overrideUntil, m.ex.overrideWhy = time.Time{}, ""
+			}
 			m.ex.sent = map[string]*sentRec{}
 			m.ex.grace = map[string]*graceRec{}
 			if m.boost.On && !u.Replay {

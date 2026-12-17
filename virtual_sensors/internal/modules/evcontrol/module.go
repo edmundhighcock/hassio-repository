@@ -537,11 +537,18 @@ func (m *Module) OnStateUpdate(u modules.StateUpdate) []modules.OutputUpdate {
 		}
 		now := m.plugged()
 		if m.status == "disconnected" {
-			if m.full {
+			// 0.7.3: only a genuine, current disconnect clears the latches.
+			// A replayed history point (the warm-up's first point carries the
+			// window start as its time, hours old) must not: it ended a
+			// restored Charge now one second after start-up on 2026-12-17.
+			if !u.Replay && m.full {
 				log.Printf("%s: charger disconnected: full flag cleared", Name)
+				m.full = false
 			}
-			m.full = false
-			if m.cn.On {
+			// An event older than the override itself cannot end it either
+			// (a stale snapshot last_changed; the override can only start
+			// while the car is connected).
+			if m.cn.On && !u.Replay && !u.Time.Before(m.cn.Since) {
 				outs = append(outs, m.endChargeNow(u.Time, "disconnected", "car disconnected")...)
 				replan = true
 			}

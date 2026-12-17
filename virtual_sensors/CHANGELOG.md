@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.3
+
+Start-up race fix. On 2026-12-17 an add-on restart ended a restored EV
+Charge now one second after start (`charge now ended (disconnected)`) while
+the car was charging; the controller then paused the charger.
+
+- `ev_control`: the history warm-up replays the last 4 h and stamps its first
+  point with the window start (09:39 for a 13:39 restart). A replayed
+  `disconnected` from the morning was treated as a live disconnect: it ended
+  the restored override and cleared the full flag, before the current-state
+  snapshot said `charging`. Replayed points no longer clear either, and a
+  `disconnected` older than the override's start cannot end it. Only a live
+  transition does.
+- Host: service calls made before the first link-up (the end-of-override
+  push and Logbook entry, which failed as "notification call failed: not
+  connected") are held and sent at link-up.
+- `hp_control`: a replayed "armed off" no longer clears a restored manual
+  override (the boost was already guarded). `hw_control`: checked, no change.
+- Tests: the 2026-12-17 sequence through `host.New`, and the held-call
+  behaviour.
+
 ## 0.7.2
 
 `hp_control`: boost and TV quiet, last press wins. Before, a boost pressed

@@ -206,6 +206,18 @@ link up/down. Attributes are passed through only for whitelisted
 entities (the cover's `current_position`, the nordpool price arrays).
 State files are written atomically (temp file, fsync, rename).
 
+0.7.3: start-up ordering. Service calls (commands, pushes, Logbook
+entries) a module makes before the first link-up (connected, history
+replayed, current states loaded) are held by the host and sent when the
+link comes up; they are never failed as "not connected" (that failure now
+only follows a lost link). A restored latch is not cleared by stale
+start-up data: `ev_control`'s Charge now and its full flag ignore a replayed
+`disconnected` (the history replay's first point is stamped with the window
+start, hours old) and any `disconnected` older than the override itself;
+only a live transition ends it. `hp_control`'s manual override is likewise
+not cleared by a replayed "disarmed". `hw_control` was checked and has no
+such latch.
+
 ## Hot-water controller (`hot_water_control`, 0.2.0)
 
 Design and every rule: `services/hot-water-switch/go-plan/PLAN.md` in the

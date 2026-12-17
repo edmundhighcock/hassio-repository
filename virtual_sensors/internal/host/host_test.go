@@ -132,24 +132,32 @@ func TestEffectsResultsTimeoutAndLink(t *testing.T) {
 	h := New([]modules.Module{a}, &fakePub{}, clk, "")
 	ha := &fakeHA{}
 
-	// Not connected: the call fails back as a result at once.
+	// Before the first LinkUp (0.7.3): the call is held, not failed.
 	a.effects = []modules.Effect{{Kind: modules.EffectCallService, Domain: "cover", Service: "set_cover_position", CorrID: 7}}
 	h.Tick()
-	if len(a.results) != 1 || a.results[0].OK || a.results[0].CorrID != 7 {
-		t.Fatalf("expected not-connected failure, got %+v", a.results)
+	if len(a.results) != 0 || len(ha.calls) != 0 {
+		t.Fatalf("expected the call held, got results %+v calls %v", a.results, ha.calls)
 	}
 
 	h.LinkUp(ha)
 	if len(a.links) != 1 || !a.links[0] {
 		t.Fatal("link up not delivered")
 	}
+	if len(ha.calls) != 1 {
+		t.Fatalf("held call not sent at link up: %v", ha.calls)
+	}
+	h.HandleResult(haws.Result{ID: 1, Success: true})
+	if r := a.results[len(a.results)-1]; !r.OK || r.CorrID != 7 {
+		t.Fatalf("held call result %+v", r)
+	}
+	ha.calls = nil
 	a.effects = []modules.Effect{{Kind: modules.EffectCallService, Domain: "cover", Service: "set_cover_position",
 		Data: map[string]any{"entity_id": "cover.x", "position": 99}, CorrID: 8}}
 	h.Tick()
 	if len(ha.calls) != 1 {
 		t.Fatalf("calls %v", ha.calls)
 	}
-	h.HandleResult(haws.Result{ID: 1, Success: true})
+	h.HandleResult(haws.Result{ID: 2, Success: true})
 	if r := a.results[len(a.results)-1]; !r.OK || r.CorrID != 8 {
 		t.Fatalf("result %+v", r)
 	}
@@ -169,6 +177,12 @@ func TestEffectsResultsTimeoutAndLink(t *testing.T) {
 	h.LinkDown()
 	if r := a.results[len(a.results)-1]; r.OK || r.CorrID != 10 || r.Err != "connection lost" {
 		t.Fatalf("link-down result %+v", r)
+	}
+	// After a link loss a call still fails back at once.
+	a.effects = []modules.Effect{{Kind: modules.EffectCallService, Domain: "cover", Service: "x", CorrID: 11}}
+	h.Tick()
+	if r := a.results[len(a.results)-1]; r.OK || r.CorrID != 11 || r.Err != "not connected" {
+		t.Fatalf("post-loss result %+v", r)
 	}
 }
 
@@ -240,5 +254,23 @@ func TestLogbookEntityIDIsStringInData(t *testing.T) {
 		if ha.targets[0] != nil {
 			t.Fatalf("%s: unexpected target %v", ent, ha.targets[0])
 		}
+	}
+}
+
+// 0.7.3: a service call made before the first LinkUp is held and sent at
+// LinkUp, not failed as "not connected".
+func TestCallsBeforeLinkUpAreHeldNotFailed(t *testing.T) {
+	a := &actor{}
+	clk := &fakeClock{t: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	h := New([]modules.Module{a}, &fakePub{}, clk, "")
+	a.effects = []modules.Effect{{Kind: modules.EffectCallService, Domain: "logbook", Service: "log", CorrID: 7}}
+	h.Tick()
+	if len(a.results) != 0 {
+		t.Fatalf("failed before link: %+v", a.results)
+	}
+	ha := &fakeHA{}
+	h.LinkUp(ha)
+	if len(ha.calls) != 1 || ha.calls[0] != "logbook.log" {
+		t.Fatalf("calls %v", ha.calls)
 	}
 }
