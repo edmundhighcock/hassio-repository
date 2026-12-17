@@ -7,6 +7,7 @@
  a.btn{display:block;min-width:16rem;padding:1.2rem 1.5rem;border-radius:.6rem;background:#1f2937;color:#f9fafb;text-decoration:none;border:1px solid #374151}
  a.btn:hover{background:#374151} small{display:block;color:#9ca3af;margin-top:.3rem}
  a.minor{color:#9ca3af}
+ a.btn.busy{opacity:.5;cursor:progress;pointer-events:none}
 </style></head><body>
 <h1>Remote Desktop</h1>
 <div class="row">
@@ -19,8 +20,29 @@
  function sized(id,base){var a=document.getElementById(id);
   a.href=base+'?w='+Math.max(800,window.innerWidth)+'&h='+Math.max(600,window.innerHeight-20);}
  sized('rdp','launch/rdp');sized('vnc','launch/vnc');
+ /* One launch at a time: after a click both buttons go inert and further clicks
+    are ignored (each extra launch would use up a broker login and a session).
+    The hrefs are left alone, so the relative URLs still resolve under the ingress
+    prefix. A plain click only: ctrl/shift/middle click opens another tab. */
+ var launching=false;
+ function reset(){launching=false;['rdp','vnc'].forEach(function(k){
+  var a=document.getElementById(k);a.className='btn';a.removeAttribute('aria-disabled');
+  document.getElementById(k+'-t').textContent=a.getAttribute('data-t')||'';});}
+ ['rdp','vnc'].forEach(function(k){
+  document.getElementById(k).addEventListener('click',function(e){
+   if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button)return;
+   if(launching){e.preventDefault();return;}
+   launching=true;
+   ['rdp','vnc'].forEach(function(j){var a=document.getElementById(j);
+    a.setAttribute('data-t',document.getElementById(j+'-t').textContent);
+    a.className='btn busy';a.setAttribute('aria-disabled','true');});
+   document.getElementById(k+'-t').textContent='Connecting\u2026';
+  });
+ });
+ window.addEventListener('pageshow',function(e){if(e.persisted)reset();}); /* back button */
  fetch('launch/info').then(function(r){return r.json()}).then(function(i){
   ['rdp','vnc'].forEach(function(k){
+   if(launching)return;
    document.getElementById(k+'-t').textContent=i[k].host+':'+i[k].port+(i[k].credentials?'':' (no password set: you will be asked)');
   });
  }).catch(function(){});

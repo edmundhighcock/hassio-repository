@@ -132,7 +132,16 @@ if command -v node >/dev/null; then
   has "reconnect (stub DOM): healthy session resets the budget" '"stableReset":3000' "$RB"
   has "reconnect (stub DOM): user Disconnect and share links/other pages never auto-retry" '"inert":true,"share":true' "$RB"
   has "reconnect (stub DOM): no auto retry after Disconnect" '"userDisconnect":0' "$RB"
+  has "reconnect (stub DOM): a drop soon after a launch waits 60 s" '"quietBackoff":60000,"quietExpired":3000,"recordsLaunch":true' "$RB"
+  IB=$(node tests/index.test.js)
+  has "launcher page (stub DOM): first click proceeds" '"first":false' "$IB"
+  has "launcher page (stub DOM): both buttons inert after a click" '"rdpBusy":true,"vncBusy":true' "$IB"
+  has "launcher page (stub DOM): label says Connecting" '"label":"Connecting…"' "$IB"
+  has "launcher page (stub DOM): further clicks on either button ignored" '"second":true,"other":true' "$IB"
+  has "launcher page (stub DOM): relative hrefs untouched" '"hrefsAfter":\["launch/rdp?w=1280&h=780","launch/vnc?w=1280&h=780"\]' "$IB"
+  has "launcher page (stub DOM): back button restores, modifier click passes" '"reset":true,"modifierPassesThrough":true' "$IB"
 else echo "info: node not found, stub-DOM reconnect tests skipped"; fi
+has "launcher page script disables buttons on click" "Connecting" "$PAGE"
 HDRS=$(curl -s -D - -o /dev/null $U/client/x)
 hasnt "X-Frame-Options removed" "^x-frame-options" "$(tr 'A-Z' 'a-z' <<<"$HDRS")"
 hasnt "frame-ancestors CSP removed" "frame-ancestors" "$HDRS"
@@ -182,6 +191,29 @@ PY
 has "websocket handshake 101 through the prefix" "101" "$WS"
 sleep 2
 has "guacd connected to the VNC target" "connected" "$(cat "$TMP/out/rfb.log" 2>/dev/null)"
+
+# Concurrent launches (real rustguac): three parallel clicks make ONE session and
+# all redirect to it, each with its own ticket. Then capacity: a foreign session
+# fills the second slot, so a launch of the other kind gets the friendly page.
+api_del_all() { for id in $(curl -s "$U/api/sessions?all=true" | jq -r '.[].session_id'); do curl -s -o /dev/null -X DELETE "$U/api/sessions/$id"; done; }
+api_del_all
+for i in 1 2 3; do curl -s -o /dev/null -D "$TMP/par$i.h" "$U/launch/vnc?w=1024&h=768" & done; wait
+PL=$(for i in 1 2 3; do tr -d '\r' < "$TMP/par$i.h" | awk 'tolower($1)=="location:"{print $2}'; done)
+expect "3 parallel launches: all redirect to the client page" 3 "$(grep -c '^\.\./client/[0-9a-f-]*?ticket=wst_.*&rg=vnc$' <<<"$PL")"
+expect "3 parallel launches: one session" 1 "$(sed -E 's#^\.\./client/([^?]+)\?.*#\1#' <<<"$PL" | sort -u | wc -l)"
+expect "3 parallel launches: a fresh ticket each" 3 "$(sed -E 's#.*ticket=([^&]*).*#\1#' <<<"$PL" | sort -u | wc -l)"
+expect "3 parallel launches: rustguac holds one session" 1 "$(curl -s "$U/api/sessions?all=true" | jq length)"
+curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d '{"session_type":"vnc","hostname":"172.30.32.20","port":5900}' "$U/api/sessions"
+expect "foreign session fills the second slot" 2 "$(curl -s "$U/api/sessions?all=true" | jq length)"
+BUSY=$(curl -s -D "$TMP/busy.h" "$U/launch/rdp?w=1024&h=768")
+has "at capacity: friendly 503" "503" "$(head -1 "$TMP/busy.h")"
+has "at capacity: friendly text" "try again in a minute" "$BUSY"
+has "at capacity: retry link stays relative" 'href="rdp?w=1024&h=768"' "$BUSY"
+hasnt "at capacity: no raw rustguac error" "rustguac refused" "$BUSY"
+# nginx always injects its script into text/html; rg-reconnect.js acts on /client/<id> pages only (stub-DOM test "inert")
+has "at capacity: no client-page URL on the page, so nothing auto-retries" '<title>Remote Desktop: please wait' "$BUSY"
+expect "at capacity: the foreign session is untouched" 2 "$(curl -s "$U/api/sessions?all=true" | jq length)"
+api_del_all
 
 # Launch RDP to an unreachable target: must fail cleanly, not leak the password.
 RC=$(code "$U/launch/rdp?w=1024&h=768"); echo "info: RDP launch status $RC (target 192.168.0.106 may be unreachable here)"
@@ -256,8 +288,11 @@ LT=$TMP/lt; mkdir -p "$LT"
 cat > "$LT/ssh" <<'STUB'
 #!/bin/sh
 echo "$@" > /out/ssh.args
+echo call >> /out/ssh.calls
 case "$(cat /out/mode)" in
   good)    echo '{"host":"192.168.0.106","port":3391,"username":"rdp-a1b2c3","password":"GOODPW-Zq81xk3mT5vR7uYb2NcW4eHd","connect_within_seconds":120,"expires":"2030-01-01T00:00:00+00:00"}' ;;
+  goodslow) sleep 1; echo '{"host":"192.168.0.106","port":3391,"username":"rdp-a1b2c3","password":"GOODPW-Zq81xk3mT5vR7uYb2NcW4eHd"}' ;;
+  full)    echo '{"error":"too many instances"}'; exit 1 ;;
   err)     echo '{"error":"no desktop session"}'; exit 1 ;;
   garbage) echo 'GARBAGE-LINE-XYZ not json'; exit 0 ;;
   hang)    exec sleep 300 ;;
@@ -267,20 +302,47 @@ esac
 STUB
 chmod +x "$LT/ssh"
 cat > "$LT/mock.py" <<'PY'
-import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, os, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+# Stateful stand-in for rustguac's session API: max 2 live sessions, status
+# pending/active, DELETE, tickets. Test-only controls: POST /_attach/<id>, /_reset.
+LOCK = threading.Lock(); SESS = {}; N = [0]; T = [0]
+def live(): return [s for s in SESS.values() if s["status"] != "completed"]
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def send(self, code, out):
+        d = json.dumps(out).encode() if out is not None else b""
+        self.send_response(code); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+    def do_GET(self):
+        hide = os.path.exists("/out/hidelist") and os.path.getsize("/out/hidelist") > 0
+        with LOCK:
+            lst = [] if hide else list(SESS.values())
+        self.send(200, lst)
+    def do_DELETE(self):
+        with LOCK:
+            ok = SESS.pop(self.path.rsplit("/", 1)[1], None)
+            open("/out/deleted", "a").write(self.path.rsplit("/", 1)[1] + "\n")
+        self.send(204 if ok else 404, None)
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/api/sessions":
-            open("/out/bodies.jsonl", "a").write(body.decode() + "\n")
-            out = {"session_id": "sid1"}
-        else:
-            out = {"ticket": "wst_t"}
-        d = json.dumps(out).encode()
-        self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
-HTTPServer(("127.0.0.1", 8089), H).serve_forever()
+            time.sleep(0.3)
+            with LOCK:
+                if len(live()) >= 2:
+                    return self.send(400, {"error": "validation error: maximum concurrent sessions reached (2)"})
+                N[0] += 1; sid = "sid%d" % N[0]
+                SESS[sid] = {"session_id": sid, "status": "pending", "active_connections": 0, "created_by": "ha-ingress", "session_type": "x"}
+                open("/out/bodies.jsonl", "a").write(body.decode() + "\n")
+            return self.send(200, {"session_id": sid})
+        if self.path.startswith("/_attach/"):
+            with LOCK: SESS[self.path.rsplit("/", 1)[1]].update(status="active", active_connections=1)
+            return self.send(200, {})
+        if self.path == "/_reset":
+            with LOCK: SESS.clear()
+            return self.send(200, {})
+        with LOCK: T[0] += 1
+        self.send(200, {"ticket": "wst_t%d" % T[0]})
+ThreadingHTTPServer(("127.0.0.1", 8089), H).serve_forever()
 PY
 mklauncher() {  # $1 = rdp stored password ("" for none)
   jq -n --arg pw "$1" '{key:"k", rdp:{host:"192.168.0.106",port:3389,username:"edmund",password:$pw},
@@ -290,7 +352,7 @@ mklauncher() {  # $1 = rdp stored password ("" for none)
 }
 start_lt() {
 docker rm -f rg-lt >/dev/null 2>&1
-docker run -d --name rg-lt -v "$LT:/out" -v "$LT/ssh:/usr/local/bin/ssh:ro" -e BROKER_TIMEOUT=3 -e LAUNCHER_CONFIG=/out/l.json \
+docker run -d --name rg-lt -v "$LT:/out" -v "$LT/ssh:/usr/local/bin/ssh:ro" -e BROKER_TIMEOUT=3 -e REUSE_WINDOW=${LT_REUSE:-0} -e ORPHAN_MIN_AGE=${LT_ORPHAN:-15} -e LAUNCHER_CONFIG=/out/l.json \
   -e RUSTGUAC_API=http://127.0.0.1:8089 --entrypoint sh $IMG -c \
   'python3 /out/mock.py & exec python3 /opt/launcher/launcher.py 2>>/out/launcher.log' >/dev/null
 sleep 2
@@ -309,7 +371,7 @@ jqb() { jq -r "$1" <<<"$BODY"; }
 
 lt good
 has "(a) good broker: redirect" "302" "$HDR"
-has "(a) redirects to client page" '^\.\./client/sid1?ticket=wst_t&rg=rdp$' "$LOCN"
+has "(a) redirects to client page" '^\.\./client/sid1?ticket=wst_t[0-9]*&rg=rdp$' "$LOCN"
 expect "(a) session security nla" nla "$(jqb .security)"
 expect "(a) session ignore_cert" true "$(jqb .ignore_cert)"
 expect "(a) session enable_gfx" true "$(jqb .enable_gfx)"
@@ -371,6 +433,56 @@ mklauncher "LEGACY-pw-1"; start_lt
 lt err
 has "legacy stored password: session created without the form" "302" "$HDR"
 expect "legacy stored password used" LEGACY-pw-1 "$(jqb .password)"
+docker rm -f rg-lt >/dev/null
+
+# Serialised launches, reuse, orphan cleanup and the capacity page (stub ssh, stateful mock API).
+mklauncher ""; LT_REUSE=45 LT_ORPHAN=2 start_lt
+ltr() {  # rdp|vnc: GET a launch, set CODE, PAGE, LOCN
+  PAGE=$(docker exec rg-lt curl -s -D /tmp/h "$LU/launch/$1?w=1024&h=768")
+  CODE=$(docker exec rg-lt head -1 /tmp/h | tr -d '\r' | cut -d' ' -f2)
+  LOCN=$(docker exec rg-lt sh -c "tr -d '\r' </tmp/h | awk 'tolower(\$1)==\"location:\"{print \$2}'")
+}
+mockc() { docker exec rg-lt curl -s -X POST "http://127.0.0.1:8089/$1" >/dev/null; }
+calls() { docker exec rg-lt sh -c 'wc -l < /out/ssh.calls 2>/dev/null || echo 0' | tr -d ' '; }
+docker exec rg-lt sh -c ': > /out/ssh.calls; : > /out/bodies.jsonl; : > /out/deleted; : > /out/hidelist'
+echo goodslow > "$LT/mode"
+docker exec rg-lt sh -c 'for i in 1 2 3; do curl -s -o /dev/null -D /out/p$i.h "http://127.0.0.1:8090/launch/rdp?w=1024&h=768" & done; wait'
+PL=$(for i in 1 2 3; do tr -d '\r' < "$LT/p$i.h" | awk 'tolower($1)=="location:"{print $2}'; done)
+expect "(par) 3 parallel RDP launches: one broker call" 1 "$(calls)"
+expect "(par) 3 parallel RDP launches: one session created" 1 "$(grep -c . "$LT/bodies.jsonl")"
+expect "(par) all three redirect to that session" 3 "$(grep -c '^\.\./client/sid1?ticket=wst_t[0-9]*&rg=rdp$' <<<"$PL")"
+expect "(par) each gets a fresh ticket" 3 "$(sed -E 's#.*ticket=([^&]*).*#\1#' <<<"$PL" | sort -u | wc -l)"
+ltr vnc
+has "(par) other kind gets its own session" '^\.\./client/sid2?' "$LOCN"
+ltr rdp
+has "(par) later RDP click within the window still reuses the session" '^\.\./client/sid1?' "$LOCN"
+expect "(par) reuse did not call the broker again" 1 "$(calls)"
+mockc _attach/sid1
+ltr rdp
+has "(cap) browser attached: not reused, at capacity -> friendly page" "503" "$CODE"
+has "(cap) friendly text" "try again in a minute" "$PAGE"
+has "(cap) retry link is relative" 'href="rdp?w=1024&h=768"' "$PAGE"
+hasnt "(cap) not the raw error" "maximum concurrent\|refused" "$PAGE"
+hasnt "(cap) no script on the page" "<script" "$PAGE"
+expect "(cap) capacity decided before the broker (no broker call)" 1 "$(calls)"
+expect "(cap) young unused session not deleted" "" "$(cat "$LT/deleted")"
+sleep 3
+echo good > "$LT/mode"
+ltr rdp
+has "(orph) unused old session freed, new session created" '^\.\./client/sid3?' "$LOCN"
+expect "(orph) only the unused session was deleted (never the attached one)" "sid2" "$(tr '\n' ' ' < "$LT/deleted" | sed 's/ $//')"
+mockc _reset
+echo full > "$LT/mode"; ltr rdp
+has "(full) broker 'too many instances': friendly 503" "503" "$CODE"
+has "(full) friendly text" "try again in a minute" "$PAGE"
+hasnt "(full) not the login form" 'type="password"' "$PAGE"
+# rustguac refuses although the list shows room (race): friendly page, not a raw 400
+mockc _reset; echo good > "$LT/mode"
+docker exec rg-lt sh -c 'echo 1 > /out/hidelist'
+ltr rdp; ltr vnc
+ltr rdp
+has "(race) refusal from rustguac: friendly 503" "503" "$CODE"
+has "(race) friendly text, not a raw 400" "try again in a minute" "$PAGE"
 docker rm -f rg-lt >/dev/null
 
 # Memory (idle).

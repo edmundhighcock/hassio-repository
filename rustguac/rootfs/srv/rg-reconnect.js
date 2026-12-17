@@ -16,20 +16,25 @@
  */
 (function () {
   "use strict";
-  var MAX_AUTO = 3, DELAYS = [3, 10, 30], STABLE_MS = 120000, KEY = "rgAutoRetry";
+  var MAX_AUTO = 3, DELAYS = [3, 10, 30], STABLE_MS = 120000, KEY = "rgAutoRetry", LAST = "rgLastLaunch", QUIET_MS = 60000, QUIET_DELAY = 60;
   if (!/\/client\/[^\/]+$/.test(location.pathname)) return; /* injected into every HTML page; act on the client page only */
   var qs = new URLSearchParams(location.search);
   if (qs.get("token") || qs.get("embedded") === "1") return; /* share viewers / embedded: leave upstream behaviour */
   var kind = qs.get("rg") === "vnc" ? "vnc" : "rdp";
   var born = Date.now(), userEnded = false, timer = null, tick = null, note = null;
 
-  function store(v) { try { if (v === undefined) return sessionStorage.getItem(KEY); sessionStorage.setItem(KEY, v); } catch (e) {} return null; }
+  function store(v, key) { key = key || KEY; try { if (v === undefined) return sessionStorage.getItem(key); sessionStorage.setItem(key, v); } catch (e) {} return null; }
   function launcherUrl() { return new URL("../", location.href).href; }
   function relaunchUrl() {
     return new URL("../launch/" + kind + "?w=" + Math.max(800, window.innerWidth) +
       "&h=" + Math.max(600, window.innerHeight - 20), location.href).href;
   }
-  function go(url) { cancel(); location.replace(url); }
+  /* Back-off: the launcher refuses with a "try again in a minute" page while a
+   * connection is still being set up or closing. That page has no script, so
+   * nothing retries from there; but a drop soon after a launch (this page was
+   * itself launched less than QUIET_MS ago) waits QUIET_DELAY s, not 3 or 10. */
+  function lastLaunch() { var v = parseInt(store(undefined, LAST), 10); return isNaN(v) ? 0 : v; }
+  function go(url) { cancel(); store(String(Date.now()), LAST); location.replace(url); }
   function cancel() {
     if (timer) clearTimeout(timer);
     if (tick) clearInterval(tick);
@@ -68,7 +73,9 @@
     if (Date.now() - born >= STABLE_MS) n = 0; /* it was a healthy session: fresh budget */
     if (n >= MAX_AUTO) { store(String(n)); return; } /* give up: the buttons still work */
     store(String(n + 1));
-    var secs = DELAYS[Math.min(n, DELAYS.length - 1)], left = secs;
+    var secs = DELAYS[Math.min(n, DELAYS.length - 1)], left;
+    if (Date.now() - lastLaunch() < QUIET_MS) secs = Math.max(secs, QUIET_DELAY);
+    left = secs;
     var o = overlay(), box = o && (document.getElementById("disconnected-box") || o);
     note = document.createElement("p");
     note.id = "rg-auto-note";

@@ -62,6 +62,17 @@ the one-time RDP login is spent, so the add-on retries by itself: 3, 10 and
 the same at once, and **Close** returns to the launcher page. Disconnect, which
 you press yourself, is never retried.
 
+**Repeated clicks.** After you click, both buttons show "Connecting..." and
+ignore further clicks. Launches are also serialised in the add-on: a second
+request (a reload, a double click, a stale tab) within 45 s of a launch of the
+same kind whose session has no browser yet is sent to that same session, with a
+fresh ticket, instead of using another broker login and session slot. If
+rustguac is full, the add-on first deletes its own sessions that never got a
+browser (older than 15 s); sessions with a browser attached are never touched.
+If there is still no room, or the broker has 3 instances running, you get a page
+saying a connection is still being set up or closing: wait a minute (unused
+logins and sessions expire after 60-120 s) and press **Try again**.
+
 ## Options
 
 All are optional and have defaults.
@@ -107,7 +118,8 @@ ranges) and localhost. SSH and web sessions are disabled by the allow-list.
 
 ## Limits
 
-- At most **2 concurrent sessions** (`max_sessions`), which bounds memory.
+- At most **2 concurrent sessions** (`max_sessions`), which bounds memory
+  (the broker allows 3 one-time logins; unused ones expire after 60-120 s).
   Idle, the add-on uses about 35 MiB (rustguac ~25 MB, guacd ~16 MB, the
   launcher ~21 MB, nginx ~12 MB RSS). A session adds a guacd process.
 - Session recording is off.
@@ -131,7 +143,10 @@ new root-absolute pages or assets, they need adding to the list in `run.sh`;
 gateway at 172.30.32.2 that adds the prefix. It checks the 403 for other
 clients, the prefix rewrite, no-login access, the websocket handshake, that
 guacd reaches a (fake) VNC target through a launched session, that credentials
-appear in no log or response, and that the key survives a restart. A real RDP
+appear in no log or response, that the key survives a restart, and that
+parallel launches share one session, orphans are freed and the capacity page
+appears (stub ssh and a stateful mock of rustguac's API). `tests/*.test.js` check
+the launcher page and `rg-reconnect.js` under a stub DOM. A real RDP
 session needs a reachable RDP server and was not part of it.
 
 ## Licences

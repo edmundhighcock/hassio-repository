@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.4
+
+- Fix: several quick clicks on RDP/VNC (or reloads) locked the owner out with
+  "maximum concurrent sessions reached" for 1-2 minutes. Each launch asked the
+  broker for a login (3 instances at most, an unused one lingers 60-120 s) and
+  rustguac for a session (2 at most, an unattached one lingers 60 s), so three
+  clicks in 4 s used both session slots, and the third failed with a raw error.
+  - Launcher page: after a click both buttons go inert and read "Connecting...";
+    further clicks are ignored (links stay relative, so the ingress prefix is
+    unaffected; ctrl/middle click still opens a tab; Back restores the page).
+  - Launcher (the real fix): launches are serialised. A launch first looks for
+    a session it created for the same kind in the last 45 s that has no browser
+    attached yet and redirects to that one with a fresh ticket (no new broker
+    login, no new session). At capacity it deletes only its own never-used
+    sessions (older than 15 s), never one with a browser attached and never one
+    it did not create, and it decides this before asking the broker, so a
+    refused launch no longer burns a broker instance.
+  - Friendly page ("A connection is still being set up or closing, try again in
+    a minute", with a Try again link, HTTP 503) instead of a raw 400/502, when
+    rustguac is at capacity or the broker reports "too many instances".
+  - `rg-reconnect.js`: a drop within a minute of the last launch now waits 60 s
+    before the automatic retry (was 3 or 10 s), and the retry budget is unchanged.
+    Auto-retry only runs on a client page, so it cannot loop on the new page.
+
 ## 0.2.3
 
 - Fix: after the browser's websocket drops (typically on the Nabu Casa or

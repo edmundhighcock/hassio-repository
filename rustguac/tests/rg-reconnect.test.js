@@ -50,4 +50,9 @@ const D = function () { return new real(now); }; D.now = () => now;
 r = run(P + "/client/abc", "?rg=rdp", { storage: { rgAutoRetry: "3" }, Date: D }); now += 200000; r.show(); res.stableReset = r.timers[0];
 // 6. user Disconnect: no auto retry
 r = run(P + "/client/abc", "?rg=rdp"); r.click({ id: "fs-disconnect", textContent: "Disconnect", closest() { return this; } }); r.show(); res.userDisconnect = r.timers.length;
+// 7. a drop within a minute of the last launch (e.g. the launcher was busy) waits 60 s, not 3 s
+r = run(P + "/client/abc", "?rg=rdp", { storage: { rgLastLaunch: String(Date.now() - 5000) } }); r.show(); res.quietBackoff = r.timers[0];
+r = run(P + "/client/abc", "?rg=rdp", { storage: { rgLastLaunch: String(Date.now() - 600000) } }); r.show(); res.quietExpired = r.timers[0];
+// 8. launching records the time, so the next drop backs off
+r = run(P + "/client/abc", "?rg=rdp"); r.click(r.rec); res.recordsLaunch = /^\d{13}$/.test(r.store.rgLastLaunch || "");
 console.log(JSON.stringify(res));
