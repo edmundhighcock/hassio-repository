@@ -289,11 +289,12 @@ func TestBoostHandChangeAfterGraceStillYields(t *testing.T) {
 }
 
 func TestBoostKeepsSafetyRules(t *testing.T) {
-	// TV quiet: nothing sent, boost resumes afterwards.
+	// TV quiet: last press wins (0.7.2), so a quiet press ends the boost;
+	// nothing is sent while it lasts.
 	r := boostRig(t)
 	r.press(ButtonBoost)
-	r.feedState(tvTimerEnt, "active")
 	r.feedState(tvActiveEnt, "on")
+	r.feedState(tvTimerEnt, "active")
 	r.hpState = "off"
 	r.pushHP()
 	r.fanOn, r.fanPct = "off", 0
@@ -305,12 +306,6 @@ func TestBoostKeepsSafetyRules(t *testing.T) {
 	}
 	if s, _ := r.out(ObjState); s != "tv_quiet" {
 		t.Fatalf("state %q", s)
-	}
-	r.feedState(tvTimerEnt, "idle")
-	r.feedState(tvActiveEnt, "off")
-	r.advance(3*time.Minute, true, warm)
-	if !isBoosted(r) {
-		t.Fatal("boost did not resume after TV quiet")
 	}
 
 	// House budget cap: the fuse outranks boost.
@@ -466,4 +461,118 @@ func stateOfLast(outs []modules.OutputUpdate, obj string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func yieldCalls(r *rig, mk int) int {
+	n := 0
+	for _, e := range r.all[mk:] {
+		if e.Domain == "script" && e.Service == "tv_quiet_yield" {
+			n++
+		}
+	}
+	return n
+}
+
+// Last press wins, direction 1: boost press during TV quiet ends TV quiet
+// (through the YAML yield script, which skips the restore) and boosts at once,
+// without waiting out the 90 s settle.
+func TestBoostPressEndsTVQuietAndBoostsAtOnce(t *testing.T) {
+	r := boostRig(t)
+	r.feedState(tvActiveEnt, "on")
+	r.feedState(tvTimerEnt, "active")
+	r.hpState, r.fanOn, r.fanPct = "off", "off", 0
+	r.pushHP()
+	r.pushFan()
+	r.advance(10*time.Minute, true, warm)
+	mk := r.mark()
+	r.press(ButtonBoost)
+	if yieldCalls(r, mk) != 1 {
+		t.Fatalf("want one tv_quiet_yield call, got %d", yieldCalls(r, mk))
+	}
+	if !isBoosted(r) {
+		t.Fatalf("not boosted at once: %s %v %s %s %v", r.hpState, r.hpSet, r.hpFan, r.fanOn, r.fanPct)
+	}
+	// HA reports the end of quiet after the script ran: no change of plan.
+	mk = r.mark()
+	r.feedState(tvActiveEnt, "off")
+	r.feedState(tvTimerEnt, "idle")
+	r.advance(5*time.Minute, true, warm)
+	if es := r.devCalls(mk); len(es) != 0 {
+		t.Fatalf("redundant commands after quiet ended: %s", describe(es))
+	}
+	if st, _ := r.boostAttrs(); st != "on" || !isBoosted(r) {
+		t.Fatalf("boost lost: %q", st)
+	}
+	// A second press: no second yield call.
+	mk = r.mark()
+	r.press(ButtonBoost)
+	if yieldCalls(r, mk) != 0 {
+		t.Fatal("yield called again")
+	}
+	// No quiet: no yield call.
+	c := boostRig(t)
+	mk = c.mark()
+	c.press(ButtonBoost)
+	if yieldCalls(c, mk) != 0 {
+		t.Fatal("yield called with no TV quiet active")
+	}
+}
+
+// Direction 2: TV quiet press during a boost ends the boost with no commands
+// from the replan; the planner resumes after quiet.
+func TestTVQuietPressEndsBoostWithoutCommands(t *testing.T) {
+	r := boostRig(t)
+	r.press(ButtonBoost)
+	if !isBoosted(r) {
+		t.Skip("boost not applied")
+	}
+	mk := r.mark()
+	r.feedState(tvActiveEnt, "on") // the script's first step
+	r.feedState(tvTimerEnt, "active")
+	if st, a := r.boostAttrs(); st != "off" || a["reason_ended"] != "tv_quiet" {
+		t.Fatalf("boost %q %v", st, a)
+	}
+	if es := r.devCalls(mk); len(es) != 0 {
+		t.Fatalf("commands while quiet took over: %s", describe(es))
+	}
+	// The package turns the devices off.
+	r.hpState, r.fanOn, r.fanPct = "off", "off", 0
+	r.pushHP()
+	r.pushFan()
+	r.advance(30*time.Minute, true, warm)
+	if es := r.devCalls(mk); len(es) != 0 {
+		t.Fatalf("sent during TV quiet: %s", describe(es))
+	}
+	if s, _ := r.out(ObjState); s != "tv_quiet" {
+		t.Fatalf("state %q", s)
+	}
+	if r.m.boost.On {
+		t.Fatal("boost still on")
+	}
+	if lb := r.logbooks(mk); len(lb) != 1 || lb[0] != "Heat pump boost ended" {
+		t.Fatalf("logbook %v", lb)
+	}
+	// After quiet the planner (not the boost) is in control.
+	r.feedState(tvTimerEnt, "idle")
+	r.feedState(tvActiveEnt, "off")
+	r.advance(3*time.Minute, true, warm)
+	if isBoosted(r) {
+		t.Fatal("boost resumed after TV quiet")
+	}
+}
+
+// Rule 3: a persisted boost found with TV quiet active after a restart ends
+// (quiet wins); a restart with only the boost keeps it.
+func TestBoostAndTVQuietRestart(t *testing.T) {
+	r := boostRig(t)
+	r.press(ButtonBoost)
+	// restart: quiet replayed active while the boost is persisted on.
+	r.m.ex.timerActive = true
+	r.tick(time.Minute)
+	if r.m.boost.On {
+		t.Fatal("boost survived a restart that found TV quiet active")
+	}
+	if es := r.devCalls(r.mark()); len(es) != 0 {
+		t.Fatal("commands sent")
+	}
 }

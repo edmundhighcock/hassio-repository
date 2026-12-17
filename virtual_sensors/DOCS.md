@@ -644,7 +644,9 @@ percentage, or `fan.turn_off`, only on change.
 * **TV quiet**: while `timer.tv_quiet` is active (or `tv_quiet_active` is on),
   nothing is sent to either device, and the package's own pause is not an
   override. 90 s after it ends the plan resumes, after the package has restored
-  its state.
+  its state. Last press wins against a boost (0.7.2): pressing TV quiet ends a
+  running boost (no commands), pressing boost ends TV quiet at once via
+  `script.tv_quiet_yield` (needs the updated package on hass).
 * **Manual override**: a change of either device that the module did not
   cause (and is not what the plan wants anyway) holds the module off both
   devices for `hp_override_hold_h` (2 h), with a notification. A below-minimum
@@ -669,11 +671,11 @@ percentage, or `fan.turn_off`, only on change.
 plan ignored. `button.hp_boost_stop` ends it. `sensor.hp_boost` reports `on` or
 `off` with `until`, `remaining`, `remaining_min`, `reason` (why a press was
 refused) and `reason_ended` (`stopped`, `timeout`, `expired_while_down`,
-`disarmed`). It only works while the controller is live and armed; otherwise
+`disarmed`, `tv_quiet`). It only works while the controller is live and armed; otherwise
 the press does nothing, says why on the sensor and writes a Logbook entry.
 Because the boost is the executor's target, commands are sent on change only,
 and the Dyson's echo inside `hp_command_grace_s` is not an override. Kept while
-boosting: TV quiet, house budget cap, night bedroom cap, manual-override
+boosting: house budget cap, night bedroom cap, manual-override
 hold-off, command retry limits. At the end (or Stop, or a restart past the end)
 the plan is recomputed and applied at once. Logbook entries at start and end.
 State persists in `/data/hp_control-state.json`. Lovelace card (one card, tap

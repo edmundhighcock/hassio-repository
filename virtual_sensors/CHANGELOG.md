@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.2
+
+`hp_control`: boost and TV quiet, last press wins. Before, a boost pressed
+during TV quiet did nothing until quiet ended.
+
+- Boost press while TV quiet is active: the add-on calls
+  `script.tv_quiet_yield` (in HAM's `tv_quiet.yaml`), which switches
+  `input_boolean.tv_quiet_active` off and then cancels `timer.tv_quiet`, so the
+  package's restore step does not run. The boost starts at once (no 90 s
+  settle wait); no redundant IR commands.
+- TV quiet press while a boost runs: the boost ends (`reason_ended`
+  `tv_quiet`, Logbook entry) with no replan commands; quiet holds the
+  controller back. The package records "was on" as off during a boost, so
+  nothing from the boost is restored; the planner takes over after quiet.
+- A restart that finds a persisted boost and TV quiet active ends the boost
+  (quiet is the silent side). Needs the updated `tv_quiet.yaml` on hass.
+
 ## 0.7.1
 
 `hp_control`: **Boost now**, a timed override of the planner (same pattern as

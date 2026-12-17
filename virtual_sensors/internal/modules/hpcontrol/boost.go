@@ -15,8 +15,8 @@ package hpcontrol
 // the same grace window (the Dyson's ~156 ms bounce back is ours, not a
 // manual change) and the same retry limits. Safety rules that stay in force
 // while boosting: arming (hp_mode live AND input_boolean.hp_controller_armed
-// on; disarming ends the boost), TV quiet (nothing is sent; the boost goes on
-// afterwards), the house budget cap (a phase overload still caps the pump at
+// on; disarming ends the boost), TV quiet (last press wins, 0.7.2: a boost press ends TV quiet
+// through script.tv_quiet_yield, a TV quiet press ends the boost), the house budget cap (a phase overload still caps the pump at
 // hold, then off), the night bedroom cap (bedroom above hp_bedroom_cap at
 // night: off), the manual-override hold-off (a change by hand stops the
 // controller sending), the command retry/give-up limits and the unknown-state
@@ -71,6 +71,14 @@ func (m *Module) startBoost(now time.Time) {
 			"Boost now did nothing: the heat pump controller is "+why+". Arm it or use the heat pump's own remote.")
 		return
 	}
+	// Last press wins (0.7.2): a boost press ends TV quiet. The YAML script
+	// switches tv_quiet_active off BEFORE cancelling the timer, so the
+	// package's restore automation does not run and nothing fights the boost.
+	yielded := e.timerActive || e.tvBool
+	if yielded {
+		m.yieldTVQuiet(now)
+	}
+	e.quietEnded = time.Time{} // an explicit press does not wait out the settle period
 	was := m.boost.On
 	m.boost.On = true
 	m.boost.Until = now.Add(m.boostHours())
@@ -90,6 +98,40 @@ func (m *Module) startBoost(now time.Time) {
 	}
 	m.replan(now)
 	m.act(now)
+}
+
+// yieldTVQuiet asks Home Assistant to end TV quiet without its restore step
+// (script.tv_quiet_yield) and takes the end as read locally, so the boost
+// acts at once. If the call failed, TV quiet is still active and the next
+// control pass ends the boost again (quiet wins; see tvQuietTakesOver).
+func (m *Module) yieldTVQuiet(now time.Time) {
+	e := &m.ex
+	e.nextCorr++
+	e.effects = append(e.effects, modules.Effect{Kind: modules.EffectCallService, Domain: "script", Service: "tv_quiet_yield",
+		CorrID: notifyCorr + e.nextCorr, Tag: "hp_controller_boost_yield"})
+	e.timerActive, e.tvBool = false, false
+	e.forgetSent()
+	m.logbookOnly("boost_yield", "TV quiet ended by boost", "Boost now ended TV quiet (last press wins); the TV quiet restore step is skipped.")
+}
+
+// forgetSent drops the send records so the planner resends what it wants once
+// the devices have been changed behind its back (by the TV quiet package).
+func (e *executor) forgetSent() {
+	e.sent = map[string]*sentRec{}
+	e.grace = map[string]*graceRec{}
+}
+
+// tvQuietTakesOver ends a running boost when TV quiet becomes active (last
+// press wins). No replan commands go out: quiet() holds act() back, and the
+// package turns the devices off. Also covers a restart that finds both on
+// (quiet is the safe, silent side). Called at the top of act().
+func (m *Module) tvQuietTakesOver(now time.Time) {
+	e := &m.ex
+	if !m.boost.On || !(e.timerActive || e.tvBool) {
+		return
+	}
+	m.endBoost(now, "tv_quiet", "TV quiet was pressed (last press wins)")
+	e.forgetSent()
 }
 
 // endBoost turns the override off with a Logbook entry; callers replan.

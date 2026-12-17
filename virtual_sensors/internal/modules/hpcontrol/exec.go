@@ -453,6 +453,7 @@ func (m *Module) wantedSig(dev string, tg Target) string {
 // act is the executor. Call it after every non-replay update and every tick.
 func (m *Module) act(now time.Time) {
 	e := &m.ex
+	m.tvQuietTakesOver(now)
 	if !e.linkUp || now.Before(e.linkAt.Add(startupGrace)) {
 		return
 	}
