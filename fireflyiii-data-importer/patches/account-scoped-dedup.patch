@@ -1,3 +1,138 @@
+diff --git a/app/Services/LunchFlow/Conversion/Routine/GenerateTransactions.php b/app/Services/LunchFlow/Conversion/Routine/GenerateTransactions.php
+index 61b04056..5d52336a 100644
+--- a/app/Services/LunchFlow/Conversion/Routine/GenerateTransactions.php
++++ b/app/Services/LunchFlow/Conversion/Routine/GenerateTransactions.php
+@@ -165,6 +165,11 @@ final class GenerateTransactions
+             'bonus_tags'    => [],
+         ];
+ 
++        if ('' !== $entry->notes) {
++            // appended to (never replaces) any notes set later on, see appendAccountFields.
++            $transaction['notes'] = $entry->notes;
++        }
++
+         if (1 === bccomp($entry->amount, '0')) {
+             Log::debug('Amount is positive: assume transfer or deposit.');
+             $transaction = $this->appendPositiveAmountInfo($accountId, $transaction, $entry);
+@@ -311,7 +316,7 @@ final class GenerateTransactions
+             $accountName = $this->getRevenueOrExpenseName($iban, $accountType);
+             if ($bonusTag !== $accountName) {
+                 Log::debug(sprintf('Add account name "%s" as extra tag because the recognized account is called "%s".', $bonusTag, $accountName));
+-                $transaction['notes'] = sprintf("%s\n\nOriginal account name: %s", $transaction['notes'], $bonusTag);
++                $transaction['notes'] = sprintf("%s\n\nOriginal account name: %s", $transaction['notes'] ?? '', $bonusTag);
+             }
+         }
+ 
+diff --git a/app/Services/LunchFlow/Model/Transaction.php b/app/Services/LunchFlow/Model/Transaction.php
+index a9bc4631..69e7823b 100644
+--- a/app/Services/LunchFlow/Model/Transaction.php
++++ b/app/Services/LunchFlow/Model/Transaction.php
+@@ -38,6 +38,7 @@ final class Transaction
+     public Carbon $date;
+     public string $description;
+     public string $merchant;
++    public string $notes = '';
+ 
+     /**
+      * Creates a transaction from a downloaded array.
+@@ -55,10 +56,63 @@ final class Transaction
+         $object->date        = Carbon::parse($array['date'], config('app.timezone'));
+         $object->description = trim($array['description'] ?? '');
+         $object->merchant    = trim($array['merchant'] ?? '');
++        $object->notes       = self::buildNotes($array);
+ 
+         return $object;
+     }
+ 
++    /**
++     * Builds a notes string from the optional `raw.gocardless` block that Lunch Flow adds when
++     * `include_raw=true` is sent. Parts (only those present, joined by " | "):
++     *   message: <remittanceInformationStructured>   (only if non-empty and different from the description)
++     *   bank-balance: <balanceAfterTransaction> <currency>
++     *   bank-id: <transactionId>
++     * Never throws: missing, odd or non-string raw data simply yields fewer parts (or ''). Strings
++     * and numbers are accepted; arrays, booleans and null are ignored.
++     */
++    public static function buildNotes(mixed $array): string
++    {
++        if (!is_array($array)) {
++            return '';
++        }
++        $raw = $array['raw'] ?? null;
++        if (!is_array($raw) || !is_array($raw['gocardless'] ?? null)) {
++            return '';
++        }
++        $gc          = $raw['gocardless'];
++        $description = self::scalarToString($array['description'] ?? null) ?? '';
++        $currency    = self::scalarToString($array['currency'] ?? null) ?? '';
++        $parts       = [];
++
++        $message     = self::scalarToString($gc['remittanceInformationStructured'] ?? null);
++        if (null !== $message && $message !== $description) {
++            $parts[] = sprintf('message: %s', $message);
++        }
++        $balance     = self::scalarToString($gc['balanceAfterTransaction'] ?? null);
++        if (null !== $balance) {
++            $parts[] = trim(sprintf('bank-balance: %s %s', $balance, $currency));
++        }
++        $bankId      = self::scalarToString($gc['transactionId'] ?? null);
++        if (null !== $bankId) {
++            $parts[] = sprintf('bank-id: %s', $bankId);
++        }
++
++        return implode(' | ', $parts);
++    }
++
++    private static function scalarToString(mixed $value): ?string
++    {
++        if (is_int($value) || is_float($value)) {
++            $value = (string) $value;
++        }
++        if (!is_string($value)) {
++            return null;
++        }
++        $value = trim($value);
++
++        return '' === $value ? null : $value;
++    }
++
+     /**
+      * @return static
+      */
+@@ -74,6 +128,7 @@ final class Transaction
+         $object->date        = $array['date'];
+         $object->description = $array['description'];
+         $object->merchant    = $array['merchant'];
++        $object->notes       = (string) ($array['notes'] ?? '');
+ 
+         return $object;
+     }
+@@ -139,6 +194,7 @@ final class Transaction
+             'date'        => $this->date,
+             'description' => $this->description,
+             'merchant'    => $this->merchant,
++            'notes'       => $this->notes,
+         ];
+     }
+ }
+diff --git a/app/Services/LunchFlow/Request/GetTransactionsRequest.php b/app/Services/LunchFlow/Request/GetTransactionsRequest.php
+index 0fd4db90..51635ccc 100644
+--- a/app/Services/LunchFlow/Request/GetTransactionsRequest.php
++++ b/app/Services/LunchFlow/Request/GetTransactionsRequest.php
+@@ -46,7 +46,12 @@ final class GetTransactionsRequest extends Request
+         private readonly int $account
+     ) {
+         $this->setApiKey($apiToken);
+-        $this->setUrl(sprintf('accounts/%d/transactions', $this->account));
++        $url = sprintf('accounts/%d/transactions', $this->account);
++        if (true === config('importer.lunchflow_include_raw', true)) {
++            // ask Lunch Flow to add raw.gocardless (Swish message, bank balance, bank id) to each transaction.
++            $url .= '?include_raw=true';
++        }
++        $this->setUrl($url);
+     }
+ 
+     /**
 diff --git a/app/Services/Shared/Import/Routine/ApiSubmitter.php b/app/Services/Shared/Import/Routine/ApiSubmitter.php
 index ddc063af..ce384d11 100644
 --- a/app/Services/Shared/Import/Routine/ApiSubmitter.php
@@ -280,10 +415,10 @@ index ddc063af..ce384d11 100644
  
      private function processTransaction(int $index, array $line, bool $lastTransaction): array
 diff --git a/config/importer.php b/config/importer.php
-index 87570af9..7e1cdc21 100644
+index 87570af9..258f5404 100644
 --- a/config/importer.php
 +++ b/config/importer.php
-@@ -170,6 +170,13 @@ return [
+@@ -170,6 +170,16 @@ return [
      'is_external'                   => env('IS_EXTERNAL', false),
      'ignore_duplicate_errors'       => env('IGNORE_DUPLICATE_ERRORS', false),
      'ignore_not_found_transactions' => env('IGNORE_NOT_FOUND_TRANSACTIONS', false),
@@ -294,6 +429,9 @@ index 87570af9..7e1cdc21 100644
 +    // account's genuine transaction as a duplicate. When this is true, the search is
 +    // scoped to the asset account the current transaction itself belongs to.
 +    'duplicate_detection_scope_to_account' => env('DUPLICATE_DETECTION_SCOPE_TO_ACCOUNT', true),
++    // Lunch Flow: send include_raw=true on the transactions request, and put the bank's own message,
++    // running balance and transaction id (from raw.gocardless) into each transaction's notes.
++    'lunchflow_include_raw'         => env('LUNCHFLOW_INCLUDE_RAW', true),
      'namespace'                     => 'c40dcba2-411d-11ec-973a-0242ac130003',
      'use_cache'                     => env('USE_CACHE', false),
      'minimum_version'               => '6.6.0',

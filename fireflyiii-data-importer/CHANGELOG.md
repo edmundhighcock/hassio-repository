@@ -14,6 +14,19 @@ integration machinery and the original add-on design belongs to
 alexbelgium; this fork exists to add one household-specific patch and to
 pin the build against drift.
 
+## [2.3.5-fin2] - 2026-12-19
+
+### Added
+
+- Lunch Flow: the importer now requests `include_raw=true` and writes the
+  bank's own data into each transaction's notes (only the parts present,
+  joined by ` | `): `message: <remittanceInformationStructured>` (omitted
+  if empty or equal to the description), `bank-balance: <balance> <ccy>`
+  and `bank-id: <transactionId>`. Carries the Swish message and running
+  balance. Switch off with env `LUNCHFLOW_INCLUDE_RAW=false` (default
+  true). Missing or odd raw data never fails a row. Delivered by extending
+  `patches/account-scoped-dedup.patch` (still one patch against `v2.3.5`).
+
 ## [2.3.5-fin1] - 2026-11-05
 
 ### Changed

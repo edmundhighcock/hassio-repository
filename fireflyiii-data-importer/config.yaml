@@ -41,5 +41,5 @@ schema:
 slug: fireflyiii_data_importer_fin
 udev: true
 url: https://github.com/edmundhighcock/hassio-repository/tree/main/fireflyiii-data-importer
-version: "2.3.5-fin1"
+version: "2.3.5-fin2"
 webui: "[PROTO:ssl]://[HOST]:[PORT:8080]"

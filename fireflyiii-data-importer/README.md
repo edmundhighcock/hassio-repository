@@ -59,6 +59,12 @@ Same options as upstream: `FIREFLY_III_URL`, `FIREFLY_III_ACCESS_TOKEN`,
 his add-on's own README for the full option reference; nothing there
 changed here.
 
+### `LUNCHFLOW_INCLUDE_RAW`
+
+Default `true`. Lunch Flow transactions are requested with
+`include_raw=true` and the bank's message, running balance and bank id
+are written to the transaction notes. `false` restores upstream behaviour.
+
 ### `DUPLICATE_DETECTION_SCOPE_TO_ACCOUNT`
 
 The patch's own behaviour is controlled by this environment variable,
